@@ -13,7 +13,8 @@
     document.documentElement.setAttribute('data-theme', next);
     themeButtons.forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.themeChoice === next)));
   }
-  setTheme('light');
+  const prefersDark = () => Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  setTheme(prefersDark() ? 'dark' : 'light');
   themeButtons.forEach(btn => btn.addEventListener('click', () => setTheme(btn.dataset.themeChoice)));
 
   function updateCount(inputId, countId, max) {
@@ -793,15 +794,16 @@
 
   $('cancel').addEventListener('click', () => controller?.abort());
 
-  // --- Session margin annotation, zoom & 2D pan ---
+  // --- Session margin annotation, pinch-to-zoom, stylus & 2D pan ---
   const liveInkStrokes = [];
-  let liveTool = 'select';
+  let liveTool = 'pen';
   let liveZoom = 1;
   let livePanX = 0;
   let livePanY = 0;
   let liveStudioApi = null;
   let activeLiveStroke = null;
-  let livePanDrag = null;
+  let activeLiveLen = 0;
+  let activeLiveStartMs = 0;
 
   function renderLiveInk() {
     const svg = $('live-history-ink');
@@ -848,9 +850,8 @@
   function setLiveTool(next) {
     liveTool = next;
     const map = {
-      select: 'live-tool-select',
-      pan: 'live-tool-pan',
       pen: 'live-tool-pen',
+      pan: 'live-tool-pan',
       highlighter: 'live-tool-hi',
       eraser: 'live-tool-er'
     };
@@ -864,7 +865,8 @@
     syncLiveViewport();
   }
 
-  if ($('live-viewport')) {
+  let liveGestureApi = null;
+  if ($('live-viewport') && $('live-stage')) {
     const vp = $('live-viewport');
     const stage = $('live-stage');
     const livePoint = e => {
@@ -877,64 +879,100 @@
       };
     };
 
-    vp.addEventListener('pointerdown', e => {
-      if (liveTool === 'select' || e.button === 2) return;
-      if (e.target.closest('button, input, textarea, summary')) return;
-      if (liveTool === 'pan') {
-        livePanDrag = { sx: e.clientX, sy: e.clientY, ox: livePanX, oy: livePanY };
-        vp.classList.add('is-grabbing');
-        vp.setPointerCapture(e.pointerId);
-        return;
-      }
-      if (e.target.closest('.tb-blank-box')) return;
-      if (liveTool === 'eraser') {
-        const pt = livePoint(e);
-        for (let i = liveInkStrokes.length - 1; i >= 0; i--) {
-          if (liveInkStrokes[i].points.some(p => Math.hypot(p.x - pt.x, p.y - pt.y) < 18)) {
-            liveInkStrokes.splice(i, 1);
-          }
-        }
-        renderLiveInk();
-        return;
-      }
-      vp.setPointerCapture(e.pointerId);
-      activeLiveStroke = { tool: liveTool, points: [livePoint(e)] };
-      liveInkStrokes.push(activeLiveStroke);
-      renderLiveInk();
-    });
-
-    vp.addEventListener('pointermove', e => {
-      if (livePanDrag) {
-        livePanX = Math.max(-420, Math.min(420, livePanDrag.ox + (e.clientX - livePanDrag.sx)));
-        livePanY = Math.max(-600, Math.min(240, livePanDrag.oy + (e.clientY - livePanDrag.sy)));
-        syncLiveViewport();
-        return;
-      }
-      if (activeLiveStroke) {
-        activeLiveStroke.points.push(livePoint(e));
-        renderLiveInk();
-      }
-    });
-    const endLivePointer = () => {
-      livePanDrag = null;
-      activeLiveStroke = null;
-      vp.classList.remove('is-grabbing');
+    const fitLiveViewport = () => {
+      liveZoom = 1;
+      livePanX = 0;
+      livePanY = 0;
+      syncLiveViewport();
     };
-    vp.addEventListener('pointerup', endLivePointer);
-    vp.addEventListener('pointercancel', endLivePointer);
 
-    if ($('live-tool-select')) $('live-tool-select').addEventListener('click', () => setLiveTool('select'));
+    if (window.LearnethTextbook && typeof window.LearnethTextbook.attachCanvasGestures === 'function') {
+      liveGestureApi = window.LearnethTextbook.attachCanvasGestures({
+        viewport: vp,
+        wheelPans: false,
+        ignoreTarget: target => Boolean(target.closest('button, input, textarea, summary, details, a')),
+        getZoom: () => liveZoom,
+        getPan: () => ({ x: livePanX, y: livePanY }),
+        setTransform: (nextZ, nextX, nextY) => {
+          liveZoom = nextZ;
+          livePanX = nextX;
+          livePanY = nextY;
+          syncLiveViewport();
+        },
+        onFit: () => fitLiveViewport(),
+        onRollbackNascent: () => {
+          if (activeLiveStroke) {
+            if (Date.now() - activeLiveStartMs < 450 || activeLiveLen < 20) {
+              if (liveInkStrokes[liveInkStrokes.length - 1] === activeLiveStroke) liveInkStrokes.pop();
+              renderLiveInk();
+            }
+            activeLiveStroke = null;
+          }
+        },
+        isPanToolActive: () => liveTool === 'pan',
+        onDrawDown: e => {
+          if (e.target.closest('.tb-blank-box')) return;
+          if (liveTool === 'eraser' || (e.pointerType === 'pen' && e.button === 5)) {
+            const pt = livePoint(e);
+            for (let i = liveInkStrokes.length - 1; i >= 0; i--) {
+              if (liveInkStrokes[i].points.some(p => Math.hypot(p.x - pt.x, p.y - pt.y) < 18)) {
+                liveInkStrokes.splice(i, 1);
+              }
+            }
+            renderLiveInk();
+            return;
+          }
+          try { vp.setPointerCapture(e.pointerId); } catch {}
+          activeLiveStartMs = Date.now();
+          activeLiveLen = 0;
+          activeLiveStroke = { tool: liveTool === 'highlighter' ? 'highlighter' : 'pen', points: [livePoint(e)] };
+          liveInkStrokes.push(activeLiveStroke);
+          renderLiveInk();
+        },
+        onDrawMove: e => {
+          if (!activeLiveStroke) return;
+          const pt = livePoint(e);
+          const prev = activeLiveStroke.points[activeLiveStroke.points.length - 1];
+          activeLiveLen += Math.hypot(pt.x - prev.x, pt.y - prev.y);
+          activeLiveStroke.points.push(pt);
+          renderLiveInk();
+        },
+        onDrawEnd: () => { activeLiveStroke = null; }
+      });
+    }
+
     if ($('live-tool-pan')) $('live-tool-pan').addEventListener('click', () => setLiveTool('pan'));
     if ($('live-tool-pen')) $('live-tool-pen').addEventListener('click', () => setLiveTool('pen'));
     if ($('live-tool-hi')) $('live-tool-hi').addEventListener('click', () => setLiveTool('highlighter'));
     if ($('live-tool-er')) $('live-tool-er').addEventListener('click', () => setLiveTool('eraser'));
-    if ($('live-zoom-in')) $('live-zoom-in').addEventListener('click', () => { liveZoom = Math.min(2.5, liveZoom + 0.2); syncLiveViewport(); });
-    if ($('live-zoom-out')) $('live-zoom-out').addEventListener('click', () => { liveZoom = Math.max(0.5, liveZoom - 0.2); syncLiveViewport(); });
-    if ($('live-zoom-fit')) $('live-zoom-fit').addEventListener('click', () => { liveZoom = 1; livePanX = 0; livePanY = 0; syncLiveViewport(); });
+    if ($('live-zoom-in')) {
+      $('live-zoom-in').addEventListener('click', () => {
+        if (liveGestureApi) {
+          const r = vp.getBoundingClientRect();
+          liveGestureApi.zoomAtPoint(r.left + r.width / 2, r.top + r.height / 2, liveZoom * 1.18);
+        } else {
+          liveZoom = Math.min(3, liveZoom + 0.2);
+          syncLiveViewport();
+        }
+      });
+    }
+    if ($('live-zoom-out')) {
+      $('live-zoom-out').addEventListener('click', () => {
+        if (liveGestureApi) {
+          const r = vp.getBoundingClientRect();
+          liveGestureApi.zoomAtPoint(r.left + r.width / 2, r.top + r.height / 2, liveZoom / 1.18);
+        } else {
+          liveZoom = Math.max(0.35, liveZoom - 0.2);
+          syncLiveViewport();
+        }
+      });
+    }
+    if ($('live-zoom-fit')) $('live-zoom-fit').addEventListener('click', fitLiveViewport);
     if ($('live-ink-clear')) $('live-ink-clear').addEventListener('click', () => { liveInkStrokes.length = 0; renderLiveInk(); });
   }
 
   function openTextbookStudio(chapterId) {
+    document.body.classList.add('textbook-fullscreen');
     if ($('textbook-studio')) $('textbook-studio').hidden = false;
     $('onboarding').hidden = true;
     $('session').hidden = true;
@@ -955,10 +993,14 @@
     } else if (liveStudioApi && chapterId) {
       liveStudioApi.selectChapter(chapterId);
     }
+    if (liveStudioApi && typeof liveStudioApi.fit === 'function') {
+      requestAnimationFrame(() => liveStudioApi.fit());
+    }
     notice('');
   }
 
   function closeTextbookStudio() {
+    document.body.classList.remove('textbook-fullscreen');
     if ($('textbook-studio')) $('textbook-studio').hidden = true;
     $('onboarding').hidden = false;
   }
@@ -970,7 +1012,8 @@
     hasAssistantReply = false; pendingTurn = null; lastFailedTurn = null; hideRecovery();
     objectURLs.splice(0).forEach(url => URL.revokeObjectURL(url));
     answerStrokes.length = 0; redrawAnswerCanvas(); setAnswerMode('type');
-    liveInkStrokes.length = 0; liveZoom = 1; livePanX = 0; livePanY = 0; setLiveTool('select'); renderLiveInk();
+    liveInkStrokes.length = 0; liveZoom = 1; livePanX = 0; livePanY = 0; setLiveTool('pen'); renderLiveInk();
+    document.body.classList.remove('textbook-fullscreen');
     $('history').replaceChildren(); $('session-model').textContent = '';
     $('onboarding').reset(); syncProviderMode(); $('answer-form').reset(); busy(false);
     updateCount('material', 'material-count', 12000);

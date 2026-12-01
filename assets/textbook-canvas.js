@@ -2,9 +2,11 @@
   'use strict';
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const MIN_ZOOM = 0.42;
-  const MAX_ZOOM = 2.5;
-  const PAGE_WIDTH = 760;
+  const MIN_ZOOM = 0.35;
+  const MAX_ZOOM = 3.0;
+  const PAGE_WIDTH = 780;
+  const STAGE_PAD_X = 96;
+  const STAGE_OUTER_WIDTH = PAGE_WIDTH + STAGE_PAD_X * 2;
   const PAGE_MIN_HEIGHT = 980;
 
   const CHAPTERS = {
@@ -168,7 +170,6 @@
       svg.append(
         svgEl('line', { x1: 70, y1: 158, x2: 530, y2: 158, stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-opacity': 0.35 }),
         svgEl('polygon', { points: '130,158 470,158 130,42', fill: 'currentColor', 'fill-opacity': 0.05, stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-opacity': 0.55 }),
-        svgEl('g', { transform: 'translate(268,88) rotate(18.8)' }, ''),
         svgEl('path', { d: 'M 412 158 A 56 56 0 0 0 417 140', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.4, 'stroke-opacity': 0.55 })
       );
       const block = svgEl('rect', {
@@ -179,7 +180,7 @@
       const blockDot = svgEl('circle', { cx: 278, cy: 86, r: 3.5, fill: 'currentColor', 'fill-opacity': 0.7 });
       const labelTheta = svgEl('text', { x: 382, y: 150, 'font-size': 13, fill: 'currentColor', 'fill-opacity': 0.65 });
       labelTheta.textContent = 'θ = 30°';
-      const hintTxt = svgEl('text', { x: 432, y: 36, 'font-size': 12, fill: 'currentColor', 'fill-opacity': 0.45 });
+      const hintTxt = svgEl('text', { x: 432, y: 36, 'font-size': 12, fill: 'currentColor', 'fill-opacity': 0.48 });
       hintTxt.textContent = 'Draw mg, N, f from ●';
       svg.append(block, blockDot, labelTheta, hintTxt);
       return svg;
@@ -203,8 +204,7 @@
       const bases = ['T', 'A', 'C', 'G', 'G', 'A', 'T', 'T', 'C'];
       bases.forEach((b, idx) => {
         const cx = 82 + idx * 54;
-        const codonGap = idx > 0 && idx % 3 === 0;
-        if (codonGap) {
+        if (idx > 0 && idx % 3 === 0) {
           svg.append(svgEl('line', { x1: cx - 27, y1: 34, x2: cx - 27, y2: 162, stroke: 'currentColor', 'stroke-width': 1, 'stroke-dasharray': '2 4', 'stroke-opacity': 0.22 }));
         }
         svg.append(svgEl('line', { x1: cx, y1: 58, x2: cx, y2: 80, stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-opacity': 0.55 }));
@@ -284,6 +284,218 @@
     return canvas.toDataURL('image/png');
   }
 
+  /**
+   * Shared tactile multi-touch + stylus gesture controller for unboxed canvases.
+   * - 1 finger draws (until a stylus is detected, OR if user activates Pan).
+   * - 2 fingers always pinch-to-zoom around midpoint + pan 2D cleanly (even over blank boxes).
+   * - Stylus (`pointerType === 'pen'`) always draws & auto-switches 1 finger to Pan.
+   * - Press & hold (600ms still touch) fits the page to screen cleanly.
+   */
+  function attachCanvasGestures(cfg) {
+    const {
+      viewport,
+      ignoreTarget,
+      getZoom,
+      getPan,
+      setTransform,
+      onFit,
+      onStylusDetected,
+      onRollbackNascent,
+      isPanToolActive,
+      onPanMove,
+      onDrawDown,
+      onDrawMove,
+      onDrawEnd
+    } = cfg;
+
+    const activeTouches = new Map();
+    let stylusDetected = false;
+    let pinch = null;
+    let panDrag = null;
+    let holdTimer = null;
+    let holdOrigin = null;
+
+    function clearHold() {
+      if (holdTimer) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+      holdOrigin = null;
+    }
+
+    function beginPinch() {
+      const pts = [...activeTouches.values()];
+      if (pts.length < 2) return;
+      clearHold();
+      panDrag = null;
+      if (onRollbackNascent) onRollbackNascent();
+      const [p1, p2] = pts;
+      const rect = viewport.getBoundingClientRect();
+      const z0 = getZoom();
+      const { x: tx0, y: ty0 } = getPan();
+      const mx = (p1.x + p2.x) / 2;
+      const my = (p1.y + p2.y) / 2;
+      const dist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      pinch = {
+        dist0: dist,
+        zoom0: z0,
+        sx: ((mx - rect.left) - tx0) / z0,
+        sy: ((my - rect.top) - ty0) / z0
+      };
+    }
+
+    function zoomAtPoint(clientX, clientY, rawNextZoom) {
+      const rect = viewport.getBoundingClientRect();
+      const z0 = getZoom();
+      const { x: tx0, y: ty0 } = getPan();
+      const rx = clientX - rect.left;
+      const ry = clientY - rect.top;
+      const sx = (rx - tx0) / z0;
+      const sy = (ry - ty0) / z0;
+      const nextZ = clamp(rawNextZoom, MIN_ZOOM, MAX_ZOOM);
+      setTransform(nextZ, rx - sx * nextZ, ry - sy * nextZ);
+    }
+
+    viewport.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+    viewport.addEventListener('gesturechange', e => e.preventDefault(), { passive: false });
+
+    // Capture phase: intercept 2-finger pinch & stylus-mode 1-finger pan even over child canvases.
+    viewport.addEventListener('pointerdown', e => {
+      if (ignoreTarget && ignoreTarget(e.target)) return;
+
+      if (e.pointerType === 'pen') {
+        if (!stylusDetected) {
+          stylusDetected = true;
+          if (onStylusDetected) onStylusDetected();
+        }
+        return;
+      }
+
+      if (e.pointerType === 'touch') {
+        activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (activeTouches.size >= 2) {
+          e.stopPropagation();
+          e.preventDefault();
+          beginPinch();
+          return;
+        }
+
+        clearHold();
+        holdOrigin = { x: e.clientX, y: e.clientY };
+        holdTimer = setTimeout(() => {
+          if (activeTouches.size === 1 && !pinch) {
+            if (onRollbackNascent) onRollbackNascent();
+            panDrag = null;
+            if (onFit) onFit(true);
+          }
+          holdTimer = null;
+        }, 600);
+
+        if (stylusDetected || (isPanToolActive && isPanToolActive())) {
+          e.stopPropagation();
+          e.preventDefault();
+          const { x: tx0, y: ty0 } = getPan();
+          panDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, tx0, ty0 };
+          viewport.classList.add('is-grabbing');
+          try { viewport.setPointerCapture(e.pointerId); } catch {}
+        }
+      }
+    }, true);
+
+    viewport.addEventListener('pointermove', e => {
+      if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
+        activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (holdOrigin && Math.hypot(e.clientX - holdOrigin.x, e.clientY - holdOrigin.y) > 8) {
+          clearHold();
+        }
+        if (pinch && activeTouches.size >= 2) {
+          e.stopPropagation();
+          e.preventDefault();
+          const pts = [...activeTouches.values()];
+          const [p1, p2] = pts;
+          const rect = viewport.getBoundingClientRect();
+          const mx = (p1.x + p2.x) / 2;
+          const my = (p1.y + p2.y) / 2;
+          const dist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+          const nextZ = clamp(pinch.zoom0 * (dist / pinch.dist0), MIN_ZOOM, MAX_ZOOM);
+          setTransform(nextZ, (mx - rect.left) - pinch.sx * nextZ, (my - rect.top) - pinch.sy * nextZ);
+          return;
+        }
+      }
+    }, true);
+
+    const endCapture = e => {
+      if (e.pointerType === 'touch') {
+        activeTouches.delete(e.pointerId);
+        clearHold();
+        if (activeTouches.size < 2) pinch = null;
+      }
+    };
+    viewport.addEventListener('pointerup', endCapture, true);
+    viewport.addEventListener('pointercancel', endCapture, true);
+
+    // Bubble phase: margin drawing & mouse panning
+    viewport.addEventListener('pointerdown', e => {
+      if (ignoreTarget && ignoreTarget(e.target)) return;
+      if (pinch || activeTouches.size >= 2) return;
+      if (e.button === 2) return;
+
+      const wantsPan =
+        (e.pointerType === 'touch' && stylusDetected) ||
+        (e.pointerType !== 'pen' && ((isPanToolActive && isPanToolActive()) || e.button === 1));
+
+      if (wantsPan) {
+        const { x: tx0, y: ty0 } = getPan();
+        panDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, tx0, ty0 };
+        viewport.classList.add('is-grabbing');
+        try { viewport.setPointerCapture(e.pointerId); } catch {}
+        return;
+      }
+
+      if (onDrawDown) onDrawDown(e);
+    });
+
+    viewport.addEventListener('pointermove', e => {
+      if (pinch) return;
+      if (panDrag && e.pointerId === panDrag.id) {
+        const nextTx = panDrag.tx0 + (e.clientX - panDrag.sx);
+        const nextTy = panDrag.ty0 + (e.clientY - panDrag.sy);
+        if (onPanMove) onPanMove(nextTx, nextTy);
+        else setTransform(getZoom(), nextTx, nextTy);
+        return;
+      }
+      if (onDrawMove) onDrawMove(e);
+    });
+
+    const endBubble = e => {
+      if (panDrag && e.pointerId === panDrag.id) {
+        panDrag = null;
+        viewport.classList.remove('is-grabbing');
+      }
+      if (onDrawEnd) onDrawEnd(e);
+    };
+    viewport.addEventListener('pointerup', endBubble);
+    viewport.addEventListener('pointercancel', endBubble);
+
+    viewport.addEventListener('wheel', e => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        zoomAtPoint(e.clientX, e.clientY, getZoom() * (e.deltaY < 0 ? 1.08 : 0.92));
+      } else if (cfg.wheelPans !== false) {
+        e.preventDefault();
+        const { x: tx0, y: ty0 } = getPan();
+        setTransform(getZoom(), tx0 - e.deltaX, ty0 - e.deltaY);
+      }
+    }, { passive: false });
+
+    return {
+      isStylusDetected: () => stylusDetected,
+      hasActivePinch: () => Boolean(pinch || activeTouches.size >= 2),
+      zoomAtPoint
+    };
+  }
+
   function createBlankCanvasEl(spec, opts = {}) {
     const box = el('section', 'tb-blank-box');
     box.dataset.blankId = spec.id || 'blank-step';
@@ -358,13 +570,15 @@
 
     const strokes = [];
     let currentStroke = null;
-    let activeTool = () => (typeof opts.getActiveTool === 'function' ? opts.getActiveTool() : { tool: 'pen', color: 'ink' });
+    let strokeStartMs = 0;
+    let strokeLen = 0;
+    const activeTool = () => (typeof opts.getActiveTool === 'function' ? opts.getActiveTool() : { tool: 'pen', color: 'ink' });
     let paperStyle = 'grid';
 
     function strokeColorCss(color) {
       if (color === 'ink') {
         const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-        return dark ? '#f0ede6' : '#1b1a17';
+        return dark ? '#f5f5f7' : '#1d1d1f';
       }
       return color;
     }
@@ -401,6 +615,7 @@
 
     canvas.addEventListener('pointerdown', e => {
       if (e.button === 2) return;
+      if (opts.shouldBlockTouchDraw && e.pointerType === 'touch' && opts.shouldBlockTouchDraw()) return;
       e.stopPropagation();
       const state = activeTool();
       if (state.tool === 'eraser') {
@@ -413,7 +628,9 @@
         redraw();
         return;
       }
-      canvas.setPointerCapture(e.pointerId);
+      try { canvas.setPointerCapture(e.pointerId); } catch {}
+      strokeStartMs = Date.now();
+      strokeLen = 0;
       currentStroke = {
         tool: state.tool === 'highlighter' ? 'highlighter' : 'pen',
         color: state.color || 'ink',
@@ -426,7 +643,10 @@
     canvas.addEventListener('pointermove', e => {
       if (!currentStroke) return;
       e.stopPropagation();
-      currentStroke.points.push(canvasPoint(e));
+      const pt = canvasPoint(e);
+      const prev = currentStroke.points[currentStroke.points.length - 1];
+      strokeLen += Math.hypot(pt.x - prev.x, pt.y - prev.y);
+      currentStroke.points.push(pt);
       redraw();
     });
 
@@ -512,6 +732,17 @@
     box._tbBlankApi = {
       redraw,
       getStrokes: () => strokes,
+      rollbackIfNascent: () => {
+        if (!currentStroke) return;
+        const now = Date.now();
+        if (now - strokeStartMs < 450 || strokeLen < 20) {
+          if (strokes[strokes.length - 1] === currentStroke) strokes.pop();
+          currentStroke = null;
+          redraw();
+        } else {
+          currentStroke = null;
+        }
+      },
       exportPng: () => rasterizeStrokesPng(strokes, canvas.width, canvas.height)
     };
     return box;
@@ -539,8 +770,9 @@
 
     const shell = el('div', 'tb-studio-shell');
 
-    // Subject selector tabs
-    const tabsBar = el('div', 'tb-tabs');
+    // Unobtrusive top-left floating chapter selector pills (+ optional top-right studio actions)
+    const topFloat = el('div', 'tb-floating-top');
+    const tabsBar = el('div', 'tb-floating-tabs');
     tabsBar.setAttribute('role', 'tablist');
     tabsBar.setAttribute('aria-label', 'Choose interactive textbook subject');
 
@@ -555,24 +787,56 @@
       tabsBar.append(btn);
       tabButtons[ch.id] = btn;
     });
+    topFloat.append(tabsBar);
 
-    // Toolbar
-    const toolbar = el('div', 'tb-toolbar');
-    toolbar.setAttribute('role', 'toolbar');
-    toolbar.setAttribute('aria-label', 'Textbook annotation and canvas navigation');
+    if (Array.isArray(options.floatingActions) && options.floatingActions.length) {
+      const actionsWrap = el('div', 'tb-floating-actions');
+      options.floatingActions.forEach(act => {
+        if (act) actionsWrap.append(act);
+      });
+      topFloat.append(actionsWrap);
+    }
+
+    // Full-bleed Viewport + Stage + Page + SVG Ink Overlay (zero outer card border)
+    const viewport = el('div', 'tb-viewport');
+    viewport.tabIndex = 0;
+    viewport.dataset.tbMode = 'pen';
+    viewport.setAttribute('aria-label', 'Pinch-to-zoom and pannable interactive textbook canvas');
+
+    const stage = el('div', 'tb-stage');
+    const pageEl = el('article', 'tb-page');
+    const inkSvg = svgEl('svg', {
+      viewBox: `0 0 ${PAGE_WIDTH} ${PAGE_MIN_HEIGHT}`,
+      class: 'tb-ink-layer',
+      'aria-hidden': 'true'
+    });
+    const contentEl = el('div', 'tb-content');
+
+    pageEl.append(contentEl, inkSvg);
+    stage.append(pageEl);
+    viewport.append(stage);
+
+    const toastEl = el('div', 'tb-toast');
+    toastEl.setAttribute('role', 'status');
+    toastEl.setAttribute('aria-live', 'polite');
+
+    // Minimal floating Apple-glass bottom capsule (NO "Select" button)
+    const dock = el('div', 'tb-dock');
+    dock.setAttribute('role', 'toolbar');
+    dock.setAttribute('aria-label', 'Textbook drawing and navigation controls');
 
     const groupTools = el('div', 'tb-tool-group');
-    const panBtn = el('button', 'tb-tool-btn', 'Pan');
-    panBtn.type = 'button';
-    panBtn.dataset.tbTool = 'pan';
-    panBtn.setAttribute('aria-pressed', 'false');
-    panBtn.title = 'Move page left, right, up, or down (or hold Space)';
-
     const penBtn = el('button', 'tb-tool-btn is-active', 'Pen');
     penBtn.type = 'button';
     penBtn.dataset.tbTool = 'pen';
     penBtn.setAttribute('aria-pressed', 'true');
-    penBtn.title = 'Draw anywhere on page or margins';
+    penBtn.title = 'Draw with 1 finger or stylus';
+
+    const panBtn = el('button', 'tb-tool-btn', 'Pan');
+    panBtn.type = 'button';
+    panBtn.dataset.tbTool = 'pan';
+    panBtn.setAttribute('aria-pressed', 'false');
+    panBtn.title = 'Move page (or drag with 2 fingers)';
 
     const hiBtn = el('button', 'tb-tool-btn', 'Highlight');
     hiBtn.type = 'button';
@@ -604,9 +868,20 @@
       return b;
     });
 
-    groupTools.append(panBtn, penBtn, hiBtn, erBtn, sep1, ...swatchBtns);
+    groupTools.append(penBtn, panBtn, hiBtn, erBtn, sep1, ...swatchBtns);
 
     const groupNav = el('div', 'tb-tool-group');
+    const undoBtn = el('button', 'tb-tool-btn', 'Undo');
+    undoBtn.type = 'button';
+    undoBtn.dataset.tbAction = 'undo';
+
+    const clearInkBtn = el('button', 'tb-tool-btn', 'Clear');
+    clearInkBtn.type = 'button';
+    clearInkBtn.dataset.tbAction = 'clear';
+
+    const sep2 = el('span', 'tb-sep');
+    sep2.setAttribute('aria-hidden', 'true');
+
     const zoomOutBtn = el('button', 'tb-tool-btn', '−');
     zoomOutBtn.type = 'button';
     zoomOutBtn.dataset.tbAction = 'zoom-out';
@@ -623,63 +898,44 @@
     const fitBtn = el('button', 'tb-tool-btn', 'Fit');
     fitBtn.type = 'button';
     fitBtn.dataset.tbAction = 'fit';
+    fitBtn.title = 'Fit page to screen (or hold screen)';
 
-    const sep2 = el('span', 'tb-sep');
-    sep2.setAttribute('aria-hidden', 'true');
+    groupNav.append(undoBtn, clearInkBtn, sep2, zoomOutBtn, zoomVal, zoomInBtn, fitBtn);
+    dock.append(groupTools, groupNav);
 
-    const undoBtn = el('button', 'tb-tool-btn', 'Undo');
-    undoBtn.type = 'button';
-    undoBtn.dataset.tbAction = 'undo';
-
-    const clearInkBtn = el('button', 'tb-tool-btn', 'Clear ink');
-    clearInkBtn.type = 'button';
-    clearInkBtn.dataset.tbAction = 'clear';
-
-    groupNav.append(zoomOutBtn, zoomVal, zoomInBtn, fitBtn, sep2, undoBtn, clearInkBtn);
-    toolbar.append(groupTools, groupNav);
-
-    // 2D Viewport + Stage + Page + SVG Ink Overlay
-    const viewport = el('div', 'tb-viewport');
-    viewport.tabIndex = 0;
-    viewport.dataset.tbMode = 'pen';
-    viewport.setAttribute('aria-label', 'Zoomable and pannable interactive textbook canvas');
-
-    const stage = el('div', 'tb-stage');
-    const pageEl = el('article', 'tb-page');
-    const inkSvg = svgEl('svg', {
-      viewBox: `0 0 ${PAGE_WIDTH} ${PAGE_MIN_HEIGHT}`,
-      class: 'tb-ink-layer',
-      'aria-hidden': 'true'
-    });
-    const contentEl = el('div', 'tb-content');
-
-    pageEl.append(contentEl, inkSvg);
-    stage.append(pageEl);
-    viewport.append(stage);
-
-    const footer = el('div', 'tb-foot');
-    const footHint = el(
-      'span',
-      'tb-foot-hint',
-      'Annotate anywhere — left/right margins or inside any step · Switch to Pan (or hold Space) to slide left/right & zoom'
-    );
-    const footStat = el('span', 'tb-foot-stat', '0 page strokes');
-    footer.append(footHint, footStat);
-
-    shell.append(tabsBar, toolbar, viewport, footer);
+    shell.append(viewport, topFloat, toastEl, dock);
     container.append(shell);
 
     const blankApis = [];
+    let toastTimer = null;
+
+    function showToast(msg) {
+      if (!msg) return;
+      toastEl.textContent = msg;
+      toastEl.classList.add('is-visible');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('is-visible'), 1700);
+    }
 
     function syncTransform() {
       zoomVal.textContent = `${Math.round(zoom * 100)}%`;
       stage.style.transform = `translate(${panX.toFixed(1)}px, ${panY.toFixed(1)}px) scale(${zoom.toFixed(3)})`;
     }
 
+    function fitViewport(notify) {
+      const vw = viewport.clientWidth || container.clientWidth || PAGE_WIDTH;
+      const usableW = Math.max(260, vw - 36);
+      zoom = usableW < PAGE_WIDTH ? clamp(usableW / PAGE_WIDTH, MIN_ZOOM, 1) : 1;
+      panX = Math.round((vw - STAGE_OUTER_WIDTH * zoom) / 2);
+      panY = vw < 780 ? 78 : 0;
+      syncTransform();
+      if (notify) showToast('Page fitted to screen');
+    }
+
     function syncToolUi() {
       const effectiveMode = spacePan ? 'pan' : tool;
       viewport.dataset.tbMode = effectiveMode;
-      [panBtn, penBtn, hiBtn, erBtn].forEach(b => {
+      [penBtn, panBtn, hiBtn, erBtn].forEach(b => {
         const active = b.dataset.tbTool === effectiveMode;
         b.classList.toggle('is-active', active);
         b.setAttribute('aria-pressed', String(active));
@@ -702,7 +958,83 @@
           'stroke-linejoin': 'round'
         }));
       });
-      footStat.textContent = `${strokes.length} page ${strokes.length === 1 ? 'stroke' : 'strokes'}`;
+    }
+
+    let activePageStroke = null;
+    let activePageLen = 0;
+    let activePageStartMs = 0;
+
+    const gestureApi = attachCanvasGestures({
+      viewport,
+      ignoreTarget: target => Boolean(target.closest('.tb-dock, .tb-floating-top, button, textarea, input, a')),
+      getZoom: () => zoom,
+      getPan: () => ({ x: panX, y: panY }),
+      setTransform: (nextZ, nextX, nextY) => {
+        zoom = clamp(nextZ, MIN_ZOOM, MAX_ZOOM);
+        panX = nextX;
+        panY = nextY;
+        syncTransform();
+      },
+      onFit: notify => fitViewport(notify),
+      onStylusDetected: () => showToast('Stylus detected — fingers move & pinch'),
+      onRollbackNascent: () => {
+        if (activePageStroke) {
+          const st = chapterState[currentChapterId].strokes;
+          if (Date.now() - activePageStartMs < 450 || activePageLen < 20) {
+            if (st[st.length - 1] === activePageStroke) st.pop();
+            renderInkLayer();
+          }
+          activePageStroke = null;
+        }
+        blankApis.forEach(api => api.rollbackIfNascent && api.rollbackIfNascent());
+      },
+      isPanToolActive: () => spacePan || tool === 'pan',
+      onDrawDown: e => {
+        if (e.target.closest('.tb-blank-canvas')) return;
+        if (tool === 'eraser' || (e.pointerType === 'pen' && e.button === 5)) {
+          const pt = pagePoint(e);
+          const st = chapterState[currentChapterId].strokes;
+          for (let i = st.length - 1; i >= 0; i--) {
+            if (st[i].points.some(p => Math.hypot(p.x - pt.x, p.y - pt.y) < 18)) {
+              st.splice(i, 1);
+            }
+          }
+          renderInkLayer();
+          return;
+        }
+        try { viewport.setPointerCapture(e.pointerId); } catch {}
+        const st = chapterState[currentChapterId];
+        st.redoStack.length = 0;
+        activePageStartMs = Date.now();
+        activePageLen = 0;
+        activePageStroke = {
+          tool: tool === 'highlighter' ? 'highlighter' : 'pen',
+          color,
+          points: [pagePoint(e)]
+        };
+        st.strokes.push(activePageStroke);
+        renderInkLayer();
+      },
+      onDrawMove: e => {
+        if (!activePageStroke) return;
+        const pt = pagePoint(e);
+        const prev = activePageStroke.points[activePageStroke.points.length - 1];
+        activePageLen += Math.hypot(pt.x - prev.x, pt.y - prev.y);
+        activePageStroke.points.push(pt);
+        renderInkLayer();
+      },
+      onDrawEnd: () => {
+        activePageStroke = null;
+      }
+    });
+
+    function pagePoint(e) {
+      const rect = pageEl.getBoundingClientRect();
+      const h = Math.max(PAGE_MIN_HEIGHT, pageEl.scrollHeight || PAGE_MIN_HEIGHT);
+      return {
+        x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * PAGE_WIDTH,
+        y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * h
+      };
     }
 
     function renderChapter(chapterId) {
@@ -722,7 +1054,12 @@
       header.append(el('span', 'tb-subject-tag', ch.subject));
       header.append(el('span', 'tb-page-num', ch.pageNumber));
       contentEl.append(header);
-      contentEl.append(el('h3', 'tb-doc-title', ch.title));
+
+      const titleH2 = el('h2', 'tb-doc-title');
+      const mdHash = el('span', 'tb-md-hash', '#');
+      mdHash.setAttribute('aria-hidden', 'true');
+      titleH2.append(mdHash, document.createTextNode(ch.title));
+      contentEl.append(titleH2);
 
       // Concept block
       const conceptBox = el('div', 'tb-concept-box');
@@ -747,6 +1084,7 @@
 
       const blankEl = createBlankCanvasEl(ch.blank, {
         getActiveTool: () => ({ tool, color }),
+        shouldBlockTouchDraw: () => gestureApi.isStylusDetected() || gestureApi.hasActivePinch() || tool === 'pan',
         onSendWork: typeof options.onAskTutor === 'function'
           ? payload => options.onAskTutor(ch, payload)
           : null
@@ -761,6 +1099,7 @@
       ch.homework.forEach(hw => {
         const hwBlank = createBlankCanvasEl(hw, {
           getActiveTool: () => ({ tool, color }),
+          shouldBlockTouchDraw: () => gestureApi.isStylusDetected() || gestureApi.hasActivePinch() || tool === 'pan',
           onSendWork: typeof options.onAskTutor === 'function'
             ? payload => options.onAskTutor(ch, payload)
             : null
@@ -781,7 +1120,7 @@
     });
 
     // Tool buttons
-    [panBtn, penBtn, hiBtn, erBtn].forEach(btn => {
+    [penBtn, panBtn, hiBtn, erBtn].forEach(btn => {
       btn.addEventListener('click', () => {
         tool = btn.dataset.tbTool;
         syncToolUi();
@@ -799,25 +1138,14 @@
       });
     });
 
-    function setZoom(next) {
-      zoom = clamp(next, MIN_ZOOM, MAX_ZOOM);
-      syncTransform();
+    function zoomCenter(factor) {
+      const rect = viewport.getBoundingClientRect();
+      gestureApi.zoomAtPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, zoom * factor);
     }
 
-    function computeFitZoom() {
-      const w = viewport.clientWidth || container.clientWidth || 760;
-      if (w < 790) return clamp((w - 20) / PAGE_WIDTH, MIN_ZOOM, 1);
-      return 1;
-    }
-
-    zoomInBtn.addEventListener('click', () => setZoom(zoom + 0.2));
-    zoomOutBtn.addEventListener('click', () => setZoom(zoom - 0.2));
-    fitBtn.addEventListener('click', () => {
-      zoom = computeFitZoom();
-      panX = 0;
-      panY = 0;
-      syncTransform();
-    });
+    zoomInBtn.addEventListener('click', () => zoomCenter(1.18));
+    zoomOutBtn.addEventListener('click', () => zoomCenter(1 / 1.18));
+    fitBtn.addEventListener('click', () => fitViewport(true));
 
     undoBtn.addEventListener('click', () => {
       const st = chapterState[currentChapterId];
@@ -849,99 +1177,8 @@
       }
     });
 
-    // Ctrl/Cmd + Wheel zoom, otherwise allow vertical/horizontal pan
-    viewport.addEventListener('wheel', e => {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        const delta = e.deltaY < 0 ? 0.12 : -0.12;
-        setZoom(zoom + delta);
-      }
-    }, { passive: false });
-
-    // Page-level margin / anywhere pointer handling
-    let draggingPan = false;
-    let panStartX = 0;
-    let panStartY = 0;
-    let panOriginX = 0;
-    let panOriginY = 0;
-    let activePageStroke = null;
-
-    function pagePoint(e) {
-      const rect = pageEl.getBoundingClientRect();
-      const h = Math.max(PAGE_MIN_HEIGHT, pageEl.scrollHeight || PAGE_MIN_HEIGHT);
-      return {
-        x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * PAGE_WIDTH,
-        y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * h
-      };
-    }
-
-    viewport.addEventListener('pointerdown', e => {
-      if (e.target.closest('button, textarea, input')) return;
-      const effectiveMode = spacePan || e.button === 1 ? 'pan' : tool;
-
-      if (effectiveMode === 'pan') {
-        draggingPan = true;
-        panStartX = e.clientX;
-        panStartY = e.clientY;
-        panOriginX = panX;
-        panOriginY = panY;
-        viewport.classList.add('is-grabbing');
-        viewport.setPointerCapture(e.pointerId);
-        return;
-      }
-
-      if (e.target.closest('.tb-blank-canvas')) return;
-
-      if (effectiveMode === 'eraser') {
-        const pt = pagePoint(e);
-        const st = chapterState[currentChapterId].strokes;
-        for (let i = st.length - 1; i >= 0; i--) {
-          if (st[i].points.some(p => Math.hypot(p.x - pt.x, p.y - pt.y) < 18)) {
-            st.splice(i, 1);
-          }
-        }
-        renderInkLayer();
-        return;
-      }
-
-      viewport.setPointerCapture(e.pointerId);
-      const st = chapterState[currentChapterId];
-      st.redoStack.length = 0;
-      activePageStroke = {
-        tool: effectiveMode === 'highlighter' ? 'highlighter' : 'pen',
-        color,
-        points: [pagePoint(e)]
-      };
-      st.strokes.push(activePageStroke);
-      renderInkLayer();
-    });
-
-    viewport.addEventListener('pointermove', e => {
-      if (draggingPan) {
-        const maxPanX = 480 * zoom;
-        const maxPanY = 700 * zoom;
-        panX = clamp(panOriginX + (e.clientX - panStartX), -maxPanX, maxPanX);
-        panY = clamp(panOriginY + (e.clientY - panStartY), -maxPanY, 240 * zoom);
-        syncTransform();
-        return;
-      }
-      if (activePageStroke) {
-        activePageStroke.points.push(pagePoint(e));
-        renderInkLayer();
-      }
-    });
-
-    function finishViewportPointer() {
-      draggingPan = false;
-      activePageStroke = null;
-      viewport.classList.remove('is-grabbing');
-    }
-    viewport.addEventListener('pointerup', finishViewportPointer);
-    viewport.addEventListener('pointercancel', finishViewportPointer);
-
     renderChapter(currentChapterId);
-    zoom = computeFitZoom();
-    syncTransform();
+    fitViewport(false);
     syncToolUi();
 
     return {
@@ -950,15 +1187,18 @@
         renderInkLayer();
         blankApis.forEach(api => api.redraw());
       },
+      fit: () => fitViewport(false),
       getZoom: () => zoom,
       getPan: () => ({ x: panX, y: panY }),
-      getStrokeCount: () => chapterState[currentChapterId].strokes.length
+      getStrokeCount: () => chapterState[currentChapterId].strokes.length,
+      isStylusDetected: () => gestureApi.isStylusDetected()
     };
   }
 
   window.LearnethTextbook = {
     CHAPTERS,
     mountStudio,
+    attachCanvasGestures,
     createBlankCanvasEl,
     createSubjectUnderlay,
     strokesToSvgEl,

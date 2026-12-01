@@ -13,7 +13,7 @@
     });
   }
   const urlTheme = new URLSearchParams(location.search).get('theme');
-  let initial = 'light';
+  let initial = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   if (urlTheme && VALID.has(urlTheme)) {
     initial = urlTheme;
   } else {
