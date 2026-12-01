@@ -1403,6 +1403,32 @@
         const rawCode = buf.join('\n');
         if (lang === 'math' || lang === 'latex' || lang === 'tex') {
           root.append(createMathBlockEl(rawCode));
+        } else if (lang === 'learneth-blank') {
+          let blankSpec = { title: 'Your Turn — Solve by Hand', prompt: rawCode.trim(), underlay: 'none' };
+          try {
+            const parsed = JSON.parse(rawCode.trim());
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              blankSpec = {
+                id: typeof parsed.id === 'string' ? parsed.id.slice(0, 64) : undefined,
+                title: typeof parsed.title === 'string' ? parsed.title.slice(0, 120) : 'Your Turn — Solve by Hand',
+                prompt: typeof parsed.prompt === 'string' ? parsed.prompt.slice(0, 600) : '',
+                underlay: ['none', 'ramp', 'dna', 'parabola'].includes(parsed.underlay) ? parsed.underlay : 'none',
+                checkSummary: typeof parsed.checkSummary === 'string' ? parsed.checkSummary.slice(0, 400) : ''
+              };
+            }
+          } catch {}
+          if (window.LearnethTextbook && typeof window.LearnethTextbook.createBlankCanvasEl === 'function') {
+            root.append(window.LearnethTextbook.createBlankCanvasEl(blankSpec));
+          } else {
+            const fb = document.createElement('div');
+            fb.className = 'demo-blank-fallback';
+            const fbTitle = document.createElement('strong');
+            fbTitle.textContent = blankSpec.title;
+            const fbPrompt = document.createElement('p');
+            fbPrompt.textContent = blankSpec.prompt;
+            fb.append(fbTitle, fbPrompt);
+            root.append(fb);
+          }
         } else if (
           lang === 'mermaid' || lang === 'learneth-diagram' || lang === 'learneth-chart' ||
           lang === 'chart' || lang === 'chartjs' || lang === 'svg' || lang === 'learneth-svg'
@@ -1575,5 +1601,5 @@
     return root;
   }
 
-  window.LearnethRender = { renderRichMarkdown };
+  window.LearnethRender = { renderRichMarkdown, parseLatexToMathML };
 })();
