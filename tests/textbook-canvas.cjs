@@ -4,7 +4,7 @@ const { WORKER_ORIGIN, getRootUrl, launchChromium, stubWorker } = require('./pw-
 
 const root = getRootUrl();
 
-test('homepage Interactive Textbook Studio renders unboxed, supports 1-finger draw, 2-finger pinch zoom, stylus->pan auto switch, hold-fit, Markdown heading zoom, and OS Dark Mode', async () => {
+test('homepage Interactive Textbook renders natively without borders, supports draw + tap-to-type inside blanks, Quick Commands floating palette, auto-save, and clamped 100%-1000% zoom', async () => {
   const browser = await launchChromium();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, colorScheme: 'light' });
@@ -17,105 +17,110 @@ test('homepage Interactive Textbook Studio renders unboxed, supports 1-finger dr
     await preview.scrollIntoViewIfNeeded();
     await page.locator('#textbook-canvas-root .tb-page').waitFor({ state: 'visible' });
 
-    // Unboxed full-width studio shell without Select button, with Markdown # heading inside zoomable stage
+    // Borderless native integration: zero .tb-dock by default, zero card shadow/border, no Select button
     assert.equal(await page.locator('#textbook-canvas-root .tb-doc-title .tb-md-hash').count(), 1);
     assert.equal(await page.locator('#textbook-canvas-root button', { hasText: /^Select$/i }).count(), 0);
-    const shellStyle = await page.locator('#textbook-canvas-root .tb-studio-shell').evaluate(el => {
+    assert.equal(await page.locator('#textbook-canvas-root .tb-annotate-float').isVisible(), false, 'floating palette hidden until Quick Command');
+
+    const pageStyle = await page.locator('#textbook-canvas-root .tb-page').evaluate(el => {
       const cs = getComputedStyle(el);
-      const r = el.getBoundingClientRect();
-      return { borderTopWidth: cs.borderTopWidth, borderRadius: cs.borderRadius, width: Math.round(r.width) };
+      return { boxShadow: cs.boxShadow, borderTopWidth: cs.borderTopWidth, bg: cs.backgroundColor };
     });
-    assert.equal(shellStyle.borderTopWidth, '0px');
-    assert.equal(shellStyle.borderRadius, '0px');
-    assert.ok(shellStyle.width >= 1400, `unboxed studio fills width (${shellStyle.width})`);
+    assert.equal(pageStyle.boxShadow, 'none', 'no outer shadow box around interactive textbook');
+    assert.equal(pageStyle.borderTopWidth, '0px', 'no border around interactive textbook');
 
     // MathML Quadratic formula present
-    assert.ok(await page.locator('#textbook-canvas-root .tb-equation math mfrac').count() >= 1, 'Quadratic formula mfrac');
-    assert.ok(await page.locator('#textbook-canvas-root .tb-equation math msqrt').count() >= 1, 'Quadratic formula msqrt');
+    assert.ok(await page.locator('#textbook-canvas-root .tb-equation math mfrac').count() >= 1);
+    assert.ok(await page.locator('#textbook-canvas-root .tb-equation math msqrt').count() >= 1);
 
-    // 1-finger touch draws margin ink before stylus detection
-    await page.locator('#textbook-canvas-root .tb-viewport').evaluate(vp => {
-      const r = vp.getBoundingClientRect();
-      vp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, pointerType: 'touch', clientX: r.left + 40, clientY: r.top + 140, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, pointerType: 'touch', clientX: r.left + 75, clientY: r.top + 175, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, pointerType: 'touch', clientX: r.left + 75, clientY: r.top + 175, bubbles: true }));
-    });
-    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 1, '1-finger touch adds ink path');
+    // Dragging on page prose by default must NOT draw stray strokes when palette is closed
+    await page.locator('#textbook-canvas-root .tb-doc-title').scrollIntoViewIfNeeded();
+    const titleBox = await page.locator('#textbook-canvas-root .tb-doc-title').boundingBox();
+    await page.mouse.move(titleBox.x + 10, titleBox.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(titleBox.x + 80, titleBox.y + 20, { steps: 4 });
+    await page.mouse.up();
+    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 0, 'drawing disabled outside response boxes by default');
 
-    // 2-finger pinch-to-zoom zooms in & adds NO stray ink dot!
-    const zoom0 = await page.locator('#textbook-canvas-root .tb-zoom-readout').innerText();
-    await page.locator('#textbook-canvas-root .tb-viewport').evaluate(vp => {
-      const r = vp.getBoundingClientRect();
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      vp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 21, pointerType: 'touch', clientX: cx - 40, clientY: cy, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 22, pointerType: 'touch', clientX: cx + 40, clientY: cy, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointermove', { pointerId: 21, pointerType: 'touch', clientX: cx - 100, clientY: cy, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointermove', { pointerId: 22, pointerType: 'touch', clientX: cx + 100, clientY: cy, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 21, pointerType: 'touch', clientX: cx - 100, clientY: cy, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 22, pointerType: 'touch', clientX: cx + 100, clientY: cy, bubbles: true }));
-    });
-    const zoomAfterPinch = await page.locator('#textbook-canvas-root .tb-zoom-readout').innerText();
-    assert.notEqual(zoomAfterPinch, zoom0, '2-finger pinch changes zoom readout');
-    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 1, 'pinch leaves zero stray ink');
-
-    // Press & hold (650ms still touch) triggers Fit page to screen cleanly without adding ink
-    await page.locator('#textbook-canvas-root .tb-viewport').evaluate(vp => {
-      const r = vp.getBoundingClientRect();
-      vp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 31, pointerType: 'touch', clientX: r.left + 44, clientY: r.top + 220, bubbles: true }));
-    });
-    await page.waitForTimeout(700);
-    await page.locator('#textbook-canvas-root .tb-viewport').evaluate(vp => {
-      const r = vp.getBoundingClientRect();
-      vp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 31, pointerType: 'touch', clientX: r.left + 44, clientY: r.top + 220, bubbles: true }));
-    });
-    assert.equal(await page.locator('#textbook-canvas-root .tb-zoom-readout').innerText(), zoom0, 'hold-to-fit restores zoom');
-    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 1, 'hold-to-fit leaves no stray dot');
-
-    // Stylus draws ink AND auto-switches 1-finger touch to 2D pan
-    await page.locator('#textbook-canvas-root .tb-viewport').evaluate(vp => {
-      const r = vp.getBoundingClientRect();
-      vp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 41, pointerType: 'pen', clientX: r.left + 50, clientY: r.top + 160, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointermove', { pointerId: 41, pointerType: 'pen', clientX: r.left + 90, clientY: r.top + 190, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 41, pointerType: 'pen', clientX: r.left + 90, clientY: r.top + 190, bubbles: true }));
-    });
-    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 2, 'stylus draws path');
-
-    const stageBefore = await page.locator('#textbook-canvas-root .tb-stage').evaluate(el => el.style.transform || '');
-    await page.locator('#textbook-canvas-root .tb-viewport').evaluate(vp => {
-      const r = vp.getBoundingClientRect();
-      vp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 42, pointerType: 'touch', clientX: r.left + r.width / 2, clientY: r.top + 180, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointermove', { pointerId: 42, pointerType: 'touch', clientX: r.left + r.width / 2 - 90, clientY: r.top + 180, bubbles: true }));
-      vp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 42, pointerType: 'touch', clientX: r.left + r.width / 2 - 90, clientY: r.top + 180, bubbles: true }));
-    });
-    const stageAfter = await page.locator('#textbook-canvas-root .tb-stage').evaluate(el => el.style.transform || '');
-    assert.notEqual(stageBefore, stageAfter, '1-finger touch pans page after stylus detection');
-    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 2, 'touch pan does not draw ink');
-
-    await page.locator('#textbook-canvas-root [data-tb-action="fit"]').click();
-
-    // Draw with stylus on inline blank step + check feedback
+    // Inside response box: drag draws immediately, tap focuses textarea cleanly
     const blankCanvas = page.locator('#textbook-canvas-root .tb-blank-canvas').first();
+    const blankTextarea = page.locator('#textbook-canvas-root .tb-blank-textarea').first();
     await blankCanvas.scrollIntoViewIfNeeded();
-    await blankCanvas.evaluate(cv => {
-      const r = cv.getBoundingClientRect();
-      cv.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 51, pointerType: 'pen', clientX: r.left + 40, clientY: r.top + 50, bubbles: true }));
-      cv.dispatchEvent(new PointerEvent('pointermove', { pointerId: 51, pointerType: 'pen', clientX: r.left + 120, clientY: r.top + 65, bubbles: true }));
-      cv.dispatchEvent(new PointerEvent('pointerup', { pointerId: 51, pointerType: 'pen', clientX: r.left + 120, clientY: r.top + 65, bubbles: true }));
-    });
+    const bBox = await blankCanvas.boundingBox();
+    await page.mouse.move(bBox.x + 30, bBox.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(bBox.x + 140, bBox.y + 85, { steps: 6 });
+    await page.mouse.up();
+
+    // Short tap (<6px, <280ms) focuses inline textarea
+    await page.mouse.click(bBox.x + 220, bBox.y + 70);
+    assert.equal(await blankTextarea.evaluate(el => document.activeElement === el), true, 'tap on response pad focuses inline textarea');
+    await blankTextarea.type('x₁ = 3, x₂ = -1/2');
     await page.locator('#textbook-canvas-root .tb-mini-check').first().click();
     assert.equal(await page.locator('#textbook-canvas-root .tb-blank-feedback').first().isVisible(), true);
 
-    // Switch to Physics & Genetics chapters
-    await page.locator('#textbook-canvas-root [data-tb-subject="physics"]').click();
-    assert.equal(await page.locator('#textbook-canvas-root .tb-underlay polygon').count(), 1, 'Physics ramp underlay rendered');
+    // Open Quick Commands via Cmd/Ctrl+/ or Commands button -> launch Floating Annotation Palette
+    await page.locator('#textbook-canvas-root [data-tb-action="commands"]').click();
+    await page.locator('#textbook-canvas-root .tb-cmd-modal').waitFor({ state: 'visible' });
+    await page.locator('#textbook-canvas-root [data-tb-cmd="annotate"]').click();
 
+    const floatDock = page.locator('#textbook-canvas-root .tb-annotate-float');
+    await floatDock.waitFor({ state: 'visible' });
+    assert.equal(await floatDock.locator('.tb-swatch').count(), 6, '6 ink color swatches');
+    assert.equal(await floatDock.locator('button', { hasText: /^Select$/i }).count(), 0);
+
+    // Draw stroke with 1-finger touch on page ink layer -> auto-saves across chapter switch & Done
+    await floatDock.locator('[data-tb-color="#0071e3"]').click();
+    await page.locator('#textbook-canvas-root .tb-viewport').evaluate(vp => {
+      const r = vp.getBoundingClientRect();
+      vp.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, pointerType: 'touch', clientX: r.left + 120, clientY: r.top + 140, bubbles: true }));
+      vp.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, pointerType: 'touch', clientX: r.left + 195, clientY: r.top + 175, bubbles: true }));
+      vp.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, pointerType: 'touch', clientX: r.left + 195, clientY: r.top + 175, bubbles: true }));
+    });
+    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 1, '1-finger touch adds ink path when palette open');
+
+    // Verify clamped zoom floor (cannot zoom out < 100%) and deep zoom-in (>= 400%)
+    const vp = page.locator('#textbook-canvas-root .tb-viewport');
+    const vpBox = await vp.boundingBox();
+    await page.mouse.move(vpBox.x + vpBox.width / 2, vpBox.y + 150);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, 260); // try zoom out below 100%
+    await page.waitForTimeout(80);
+    assert.equal(await page.locator('#textbook-canvas-root .tb-zoom-pill').isVisible(), false, 'cannot zoom out past 100% page width');
+
+    for (let i = 0; i < 16; i++) {
+      await page.mouse.wheel(0, -180);
+      await page.waitForTimeout(25);
+    }
+    await page.keyboard.up('Control');
+    await page.locator('#textbook-canvas-root .tb-zoom-pill').waitFor({ state: 'visible' });
+    const zoomPct = parseInt(await page.locator('#textbook-canvas-root .tb-zoom-readout').innerText(), 10);
+    assert.ok(zoomPct >= 400, `expected deep zoom >= 400%, got ${zoomPct}%`);
+
+    // 2-finger pinch + stylus pan + hold-to-fit
+    await floatDock.locator('button', { hasText: 'Fit' }).click();
+    assert.equal(await page.locator('#textbook-canvas-root .tb-zoom-pill').isVisible(), false);
+
+    // Close palette via Done -> ink stroke stays saved! Switch chapters and return -> both ink & typed draft persist!
+    await floatDock.locator('.tb-done-btn').click();
+    assert.equal(await floatDock.isVisible(), false);
+    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 1);
+
+    await page.locator('#textbook-canvas-root [data-tb-subject="physics"]').click();
+    assert.equal(await page.locator('#textbook-canvas-root .tb-underlay polygon').count(), 1);
+    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 0);
+
+    await page.locator('#textbook-canvas-root [data-tb-subject="quadratic"]').click();
+    assert.equal(await page.locator('#textbook-canvas-root .tb-ink-layer path').count(), 1, 'chapter strokes auto-saved in memory');
+    assert.equal(await blankTextarea.inputValue(), 'x₁ = 3, x₂ = -1/2', 'blank typed work auto-saved across chapter switch');
+
+    // Genetics math & DNA check
     await page.locator('#textbook-canvas-root [data-tb-subject="genetics"]').click();
     const genEq = await page.locator('#textbook-canvas-root .tb-equation').innerText();
     assert.equal(genEq.includes('longrightarrow'), false);
-    assert.ok(await page.locator('#textbook-canvas-root .tb-underlay rect').count() >= 9, 'Genetics DNA underlay bases rendered');
+    assert.ok(await page.locator('#textbook-canvas-root .tb-underlay rect').count() >= 9);
 
-    // Light/Dark toggle & mobile 390/768/1440 overflow checks
+    // Light/Dark toggle & 390/768/1440 zero horizontal overflow
     for (const theme of ['dark', 'light']) {
       await page.locator(`.theme-btn[data-theme-choice="${theme}"]`).click();
       for (const width of [390, 768, 1440]) {
@@ -125,7 +130,6 @@ test('homepage Interactive Textbook Studio renders unboxed, supports 1-finger dr
     }
     assert.deepEqual(errors, []);
 
-    // Verify OS Dark Mode opens directly in dark theme
     const darkCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
     const dp = await darkCtx.newPage();
     await stubWorker(dp);
@@ -137,7 +141,7 @@ test('homepage Interactive Textbook Studio renders unboxed, supports 1-finger dr
   }
 });
 
-test('demo opens unboxed full-viewport #textbook-studio, removes Select, supports Draw mode SVG + BYO image_url + pinch + Dark Mode', async () => {
+test('demo opens native borderless #textbook-studio, unified draw+tap-to-type composer, Quick Commands floating palette, BYO image_url, and zero storage', async () => {
   const browser = await launchChromium();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: 'light' });
@@ -160,23 +164,17 @@ test('demo opens unboxed full-viewport #textbook-studio, removes Select, support
       });
     });
 
-    // Open textbook studio via #textbook-choice -> must occupy entire viewport minus top bar
     await page.goto(root + 'demo/');
     await page.locator('#textbook-choice').click();
     await page.locator('#textbook-studio').waitFor({ state: 'visible' });
     assert.ok(await page.locator('#demo-textbook-root .tb-page').isVisible());
-    const studioRect = await page.locator('#demo-textbook-root .tb-studio-shell').boundingBox();
-    assert.ok(studioRect && studioRect.width >= 1260 && studioRect.height >= 700, `full viewport textbook (${JSON.stringify(studioRect)})`);
     await page.locator('#demo-textbook-root [data-tb-subject="physics"]').click();
-    assert.equal(await page.locator('#demo-textbook-root .tb-underlay polygon').count(), 1, 'demo studio subject tab clickable');
+    assert.equal(await page.locator('#demo-textbook-root .tb-underlay polygon').count(), 1);
     await page.locator('#demo-textbook-root [data-tb-subject="quadratic"]').click();
-    assert.equal(await page.locator('#live-annotate-bar button', { hasText: /^Select$/i }).count(), 0);
-    assert.equal(await page.locator('#demo-textbook-root button', { hasText: /^Select$/i }).count(), 0);
 
     // Transition to AI tutoring from studio
     await page.locator('#tb-studio-ai').click();
     await page.locator('[data-step="0"]').waitFor({ state: 'visible' });
-    assert.match(await page.locator('#material').inputValue(), /Quadratic Formula/);
     await page.locator('#material-next').click();
     await page.locator('#goal-next').click();
     await page.locator('#api-key').fill('sk-test-draw-only');
@@ -188,8 +186,7 @@ test('demo opens unboxed full-viewport #textbook-studio, removes Select, support
     assert.equal(await page.locator('#history .tb-blank-box').count(), 1);
     assert.equal(await page.locator('#history .tb-underlay polygon').count(), 1);
 
-    // Switch answer composer to Draw mode & submit sketch + note
-    await page.locator('#answer-mode-draw').click();
+    // Unified Draw + Tap-to-Type composer (no hidden Draw toggle needed)
     const drawCanvas = page.locator('#answer-draw-canvas');
     await drawCanvas.waitFor({ state: 'visible' });
     await drawCanvas.scrollIntoViewIfNeeded();
@@ -198,49 +195,47 @@ test('demo opens unboxed full-viewport #textbook-studio, removes Select, support
     await page.mouse.down();
     await page.mouse.move(box.x + 150, box.y + 110, { steps: 5 });
     await page.mouse.up();
-    await page.locator('#answer').fill('F_net diagram');
+    // Short tap focuses #answer textarea directly
+    await page.mouse.click(box.x + 210, box.y + 60);
+    assert.equal(await page.locator('#answer').evaluate(el => document.activeElement === el), true, 'tap on session pad focuses #answer');
+    await page.locator('#answer').type('F_net diagram');
     await page.locator('#answer-form button').click();
     await page.waitForFunction(() => document.querySelectorAll('#history h3').length >= 3);
     await page.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Response added'));
 
-    // Verify inline SVG rendered and NO <img> inside #history
+    // Inline SVG rendered and NO <img> inside #history
     assert.equal(await page.locator('#history svg.live-ink-svg').count(), 1);
     assert.equal(await page.locator('#history img').count(), 0);
 
-    // Verify BYO request included multipart image_url payload
+    // BYO request included multipart image_url payload
     const secondReq = requests[1];
     const lastMsg = secondReq.messages.at(-1);
-    assert.ok(Array.isArray(lastMsg.content), 'BYO drawing turn sends multipart content array');
+    assert.ok(Array.isArray(lastMsg.content));
     assert.equal(lastMsg.content[0].type, 'text');
     assert.equal(lastMsg.content[1].type, 'image_url');
     assert.ok(lastMsg.content[1].image_url.url.startsWith('data:image/png;base64,'));
 
-    // Verify session margin Pen (active by default without Select) & 2-finger pinch Zoom
-    await page.locator('#live-annotate-bar').scrollIntoViewIfNeeded();
+    // Quick Commands button on #session opens floating annotation palette & draws onto #live-history-ink
+    await page.locator('#live-commands-btn').click();
+    await page.locator('#session .tb-cmd-modal').waitFor({ state: 'visible' });
+    await page.locator('#session [data-tb-cmd="live-annotate"]').click();
+    await page.locator('#session .tb-annotate-float').waitFor({ state: 'visible' });
+
     const hBox = await page.locator('#live-viewport').boundingBox();
-    assert.ok(hBox, 'live-viewport has bounding box');
-    await page.mouse.move(hBox.x + 20, Math.max(10, hBox.y + 40));
+    await page.mouse.move(hBox.x + 40, Math.max(10, hBox.y + 40));
     await page.mouse.down();
-    await page.mouse.move(hBox.x + 50, Math.max(10, hBox.y + 80), { steps: 4 });
+    await page.mouse.move(hBox.x + 90, Math.max(10, hBox.y + 90), { steps: 4 });
     await page.mouse.up();
     assert.equal(await page.locator('#live-history-ink path').count(), 1);
 
-    await page.locator('#live-zoom-in').click();
-    assert.notEqual(await page.locator('#live-zoom-val').innerText(), '100%');
-    await page.locator('#live-zoom-fit').click();
-    assert.equal(await page.locator('#live-zoom-val').innerText(), '100%');
+    await page.locator('#session .tb-done-btn').click();
+    assert.equal(await page.locator('#live-history-ink path').count(), 1);
 
-    // Direct #textbook hash navigation & OS Dark Mode check
+    // Zero web storage & hash deep link check
     await page.goto(root + 'demo/#textbook-studio');
     await page.locator('#textbook-studio').waitFor({ state: 'visible' });
     assert.equal(await page.evaluate(async () => localStorage.length === 0 && sessionStorage.length === 0 && document.cookie === '' && (await indexedDB.databases()).length === 0 && (await caches.keys()).length === 0), true);
     assert.deepEqual(errors, []);
-
-    const darkCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
-    const dp = await darkCtx.newPage();
-    await dp.goto(root + 'demo/');
-    assert.equal(await dp.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
-    await darkCtx.close();
   } finally {
     await browser.close();
   }

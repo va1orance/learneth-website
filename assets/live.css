@@ -188,11 +188,11 @@ textarea { resize: vertical; }
 
 .live-document {
   max-width: none;
-  padding: 28px 32px 36px;
-  background: var(--editor);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: var(--shadow-card);
+  padding: 12px 0 28px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   font: 400 16px/1.68 var(--font-sans);
   color: var(--ink);
   min-height: 180px;
@@ -663,8 +663,8 @@ fieldset legend {
     border-radius: 14px;
   }
   .live-document {
-    padding: 20px 18px 26px;
-    border-radius: 14px;
+    padding: 8px 0 20px;
+    border-radius: 0;
     font-size: 15px;
   }
   .step-actions { flex-wrap: wrap; }
@@ -748,20 +748,6 @@ body.textbook-fullscreen #textbook-studio .tb-studio-shell {
   }
 }
 
-#live-annotate-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 8px 12px;
-  margin: 10px 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--bar);
-  backdrop-filter: saturate(180%) blur(16px);
-}
-
 .live-ann-group {
   display: flex;
   flex-wrap: wrap;
@@ -788,38 +774,27 @@ body.textbook-fullscreen #textbook-studio .tb-studio-shell {
   border-color: var(--accent);
 }
 
-#live-zoom-val {
-  min-width: 44px;
-  text-align: center;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--muted);
-}
-
 #live-viewport {
   position: relative;
   width: 100%;
 }
 
-#live-viewport.is-transformed {
+#live-viewport[data-live-zoomed="true"],
+#live-viewport[data-live-annotate="true"] {
   overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  padding: 0;
-  background: transparent;
-}
-  padding: 12px;
-  background: var(--bg-subtle);
+  touch-action: none;
+  user-select: none;
 }
 
-#live-viewport[data-live-mode="pan"] { cursor: grab; touch-action: none; user-select: none; }
-#live-viewport[data-live-mode="pan"].is-grabbing { cursor: grabbing; }
-#live-viewport[data-live-mode="pen"],
-#live-viewport[data-live-mode="highlighter"] { cursor: crosshair; touch-action: none; user-select: none; }
+#live-viewport[data-live-annotate="true"][data-live-mode="pan"] { cursor: grab; }
+#live-viewport[data-live-annotate="true"][data-live-mode="pan"].is-grabbing { cursor: grabbing; }
+#live-viewport[data-live-annotate="true"][data-live-mode="pen"],
+#live-viewport[data-live-annotate="true"][data-live-mode="highlight"],
+#live-viewport[data-live-annotate="true"][data-live-mode="highlighter"] { cursor: crosshair; }
 
 #live-stage {
   position: relative;
-  transform-origin: center top;
+  transform-origin: 0 0;
 }
 
 .live-history-ink {
@@ -830,6 +805,10 @@ body.textbook-fullscreen #textbook-studio .tb-studio-shell {
   pointer-events: none;
   z-index: 4;
   color: var(--ink-strong);
+}
+
+#live-viewport[data-live-annotate="true"] .live-history-ink {
+  pointer-events: auto;
 }
 
 .live-ink-svg {
@@ -844,7 +823,13 @@ body.textbook-fullscreen #textbook-studio .tb-studio-shell {
   color: var(--ink-strong);
 }
 
-.answer-head-row {
+.answer-draw-wrap {
+  border-top: 1px solid var(--line);
+  padding: 12px 0 8px;
+  margin-top: 10px;
+}
+
+.answer-draw-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -853,45 +838,8 @@ body.textbook-fullscreen #textbook-studio .tb-studio-shell {
   margin-bottom: 8px;
 }
 
-.answer-mode-bar {
-  display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow: hidden;
-  background: var(--panel);
-}
-
-.answer-mode-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  font-weight: 500;
-  padding: 5px 12px;
-  cursor: pointer;
-}
-
-.answer-mode-btn.is-active {
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.answer-draw-wrap {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  padding: 10px;
-  margin-bottom: 8px;
-}
-
-.answer-draw-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
+.answer-draw-caption {
+  margin: 0;
 }
 
 .answer-draw-pad {
@@ -904,7 +852,7 @@ body.textbook-fullscreen #textbook-studio .tb-studio-shell {
 .answer-draw-canvas {
   display: block;
   width: 100%;
-  height: 200px;
+  height: 190px;
   cursor: crosshair;
   touch-action: none;
 }
@@ -912,8 +860,7 @@ body.textbook-fullscreen #textbook-studio .tb-studio-shell {
 .demo-blank-fallback {
   margin: 14px 0;
   padding: 12px 14px;
-  border: 1.5px dashed var(--accent);
-  border-radius: 10px;
-  background: var(--bg-subtle);
+  border-left: 2.5px solid var(--accent);
+  background: transparent;
   color: var(--ink-strong);
 }

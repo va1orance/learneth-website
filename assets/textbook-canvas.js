@@ -2,12 +2,18 @@
   'use strict';
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const MIN_ZOOM = 0.35;
-  const MAX_ZOOM = 3.0;
+  const MIN_ZOOM = 1.0;
+  const MAX_ZOOM = 10.0;
   const PAGE_WIDTH = 780;
-  const STAGE_PAD_X = 96;
-  const STAGE_OUTER_WIDTH = PAGE_WIDTH + STAGE_PAD_X * 2;
-  const PAGE_MIN_HEIGHT = 980;
+
+  const PALETTE_COLORS = [
+    { id: 'ink', label: 'Adaptive Ink', cls: 'tb-swatch-ink' },
+    { id: '#0071e3', label: 'Blue Ink', cls: 'tb-swatch-blue' },
+    { id: '#c9342c', label: 'Crimson Ink', cls: 'tb-swatch-red' },
+    { id: '#1b7a37', label: 'Green Ink', cls: 'tb-swatch-green' },
+    { id: '#d97706', label: 'Amber Ink', cls: 'tb-swatch-amber' },
+    { id: '#7c3aed', label: 'Violet Ink', cls: 'tb-swatch-violet' }
+  ];
 
   const CHAPTERS = {
     quadratic: {
@@ -27,7 +33,7 @@
       blank: {
         id: 'quad-step-3',
         title: 'Step 3 · Your Turn (Finish by Hand)',
-        prompt: 'Write out x = (5 ± 7) / 4 below and solve for both roots x₁ and x₂.',
+        prompt: 'Write out x = (5 ± 7) / 4 below — or tap inside the pad to also type.',
         underlay: 'parabola',
         checkSummary: 'Look for x₁ = (5 + 7)/4 = 3 and x₂ = (5 − 7)/4 = −2/4 = −1/2. Notice both roots cross y = 0 at x = −0.5 and x = 3.'
       },
@@ -77,7 +83,7 @@
       subject: 'Biology · Molecular Genetics',
       title: 'DNA Base Pairing & Replication',
       pageNumber: 'Ch. 7 · p. 188',
-      concept: 'DNA polymerase reads the template strand 3′ → 5′ and synthesizes the complementary strand antiparallel 5′ → 3′, pairing A with T (2 H-bonds) and G with C (3 H-bonds).',
+      concept: 'DNA polymerase reads the template strand 3′ → 5′ and synthesizes the complementary strand antiparallel 5′ → 3′, pairing A with T (2 hydrogen bonds) and G with C (3 hydrogen bonds).',
       equationLatex: '3^{\\prime}\\text{-TAC GGA TTC-5}^{\\prime} \\quad\\rightarrow\\quad 5^{\\prime}\\text{-ATG CCT AAG-3}^{\\prime}',
       exampleTitle: 'Worked Example',
       exampleProblem: 'Transcribe the complementary DNA daughter strand along the template below.',
@@ -242,10 +248,11 @@
       'aria-label': 'Handwritten learner working'
     });
     strokes.forEach(s => {
+      if (s.tool === 'eraser') return;
       svg.append(svgEl('path', {
         d: pointsToPath(s.points),
         fill: 'none',
-        stroke: s.color === 'ink' ? 'currentColor' : s.color,
+        stroke: s.color === 'ink' || s.color === '#1d1d1f' ? 'currentColor' : s.color,
         'stroke-width': s.tool === 'highlighter' ? 14 : 2.6,
         'stroke-opacity': s.tool === 'highlighter' ? 0.32 : 0.94,
         'stroke-linecap': 'round',
@@ -266,7 +273,7 @@
     ctx.fillStyle = backgroundHex || '#ffffff';
     ctx.fillRect(0, 0, width, height);
     strokes.forEach(s => {
-      if (!s.points.length) return;
+      if (!s.points.length || s.tool === 'eraser') return;
       ctx.save();
       ctx.strokeStyle = s.color === 'ink' ? '#1d1d1f' : s.color;
       ctx.lineWidth = s.tool === 'highlighter' ? 14 : 2.6;
@@ -285,11 +292,12 @@
   }
 
   /**
-   * Shared tactile multi-touch + stylus gesture controller for unboxed canvases.
-   * - 1 finger draws (until a stylus is detected, OR if user activates Pan).
-   * - 2 fingers always pinch-to-zoom around midpoint + pan 2D cleanly (even over blank boxes).
-   * - Stylus (`pointerType === 'pen'`) always draws & auto-switches 1 finger to Pan.
-   * - Press & hold (600ms still touch) fits the page to screen cleanly.
+   * Shared tactile multi-touch + stylus + clamped zoom controller (MIN 1.0 .. MAX 10.0).
+   * - Drawing outside response boxes is active only when `isDrawAllowed()` returns true.
+   * - Never zooms out past 1.0 (`MIN_ZOOM = 1.0`); zooms deep up to 10.0 (`MAX_ZOOM = 10.0`).
+   * - 2 fingers always pinch-to-zoom around midpoint + pan 2D cleanly.
+   * - Stylus (`pointerType === 'pen'`) auto-switches 1-finger touch to Pan when zoomed or annotating.
+   * - Press & hold (600ms still touch when zoomed or annotating) snaps back to 100% Fit.
    */
   function attachCanvasGestures(cfg) {
     const {
@@ -297,10 +305,13 @@
       ignoreTarget,
       getZoom,
       getPan,
+      getMinZoom = () => MIN_ZOOM,
+      getMaxZoom = () => MAX_ZOOM,
       setTransform,
       onFit,
       onStylusDetected,
       onRollbackNascent,
+      isDrawAllowed = () => false,
       isPanToolActive,
       onPanMove,
       onDrawDown,
@@ -352,14 +363,13 @@
       const ry = clientY - rect.top;
       const sx = (rx - tx0) / z0;
       const sy = (ry - ty0) / z0;
-      const nextZ = clamp(rawNextZoom, MIN_ZOOM, MAX_ZOOM);
+      const nextZ = clamp(rawNextZoom, getMinZoom(), getMaxZoom());
       setTransform(nextZ, rx - sx * nextZ, ry - sy * nextZ);
     }
 
     viewport.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
     viewport.addEventListener('gesturechange', e => e.preventDefault(), { passive: false });
 
-    // Capture phase: intercept 2-finger pinch & stylus-mode 1-finger pan even over child canvases.
     viewport.addEventListener('pointerdown', e => {
       if (ignoreTarget && ignoreTarget(e.target)) return;
 
@@ -382,17 +392,23 @@
         }
 
         clearHold();
-        holdOrigin = { x: e.clientX, y: e.clientY };
-        holdTimer = setTimeout(() => {
-          if (activeTouches.size === 1 && !pinch) {
-            if (onRollbackNascent) onRollbackNascent();
-            panDrag = null;
-            if (onFit) onFit(true);
-          }
-          holdTimer = null;
-        }, 600);
+        if (getZoom() > 1.01 || isDrawAllowed()) {
+          holdOrigin = { x: e.clientX, y: e.clientY };
+          holdTimer = setTimeout(() => {
+            if (activeTouches.size === 1 && !pinch) {
+              if (onRollbackNascent) onRollbackNascent();
+              panDrag = null;
+              if (onFit) onFit(true);
+            }
+            holdTimer = null;
+          }, 600);
+        }
 
-        if (stylusDetected || (isPanToolActive && isPanToolActive())) {
+        const shouldTouchPan =
+          (stylusDetected && (getZoom() > 1.01 || isDrawAllowed())) ||
+          (isPanToolActive && isPanToolActive() && getZoom() > 1.01);
+
+        if (shouldTouchPan) {
           e.stopPropagation();
           e.preventDefault();
           const { x: tx0, y: ty0 } = getPan();
@@ -418,7 +434,7 @@
           const mx = (p1.x + p2.x) / 2;
           const my = (p1.y + p2.y) / 2;
           const dist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
-          const nextZ = clamp(pinch.zoom0 * (dist / pinch.dist0), MIN_ZOOM, MAX_ZOOM);
+          const nextZ = clamp(pinch.zoom0 * (dist / pinch.dist0), getMinZoom(), getMaxZoom());
           setTransform(nextZ, (mx - rect.left) - pinch.sx * nextZ, (my - rect.top) - pinch.sy * nextZ);
           return;
         }
@@ -435,7 +451,6 @@
     viewport.addEventListener('pointerup', endCapture, true);
     viewport.addEventListener('pointercancel', endCapture, true);
 
-    // Bubble phase: margin drawing & mouse panning
     viewport.addEventListener('pointerdown', e => {
       if (ignoreTarget && ignoreTarget(e.target)) return;
       if (pinch || activeTouches.size >= 2) return;
@@ -446,13 +461,16 @@
         (e.pointerType !== 'pen' && ((isPanToolActive && isPanToolActive()) || e.button === 1));
 
       if (wantsPan) {
-        const { x: tx0, y: ty0 } = getPan();
-        panDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, tx0, ty0 };
-        viewport.classList.add('is-grabbing');
-        try { viewport.setPointerCapture(e.pointerId); } catch {}
+        if (getZoom() > 1.01) {
+          const { x: tx0, y: ty0 } = getPan();
+          panDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, tx0, ty0 };
+          viewport.classList.add('is-grabbing');
+          try { viewport.setPointerCapture(e.pointerId); } catch {}
+        }
         return;
       }
 
+      if (!isDrawAllowed()) return;
       if (onDrawDown) onDrawDown(e);
     });
 
@@ -465,6 +483,7 @@
         else setTransform(getZoom(), nextTx, nextTy);
         return;
       }
+      if (!isDrawAllowed()) return;
       if (onDrawMove) onDrawMove(e);
     });
 
@@ -481,8 +500,8 @@
     viewport.addEventListener('wheel', e => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        zoomAtPoint(e.clientX, e.clientY, getZoom() * (e.deltaY < 0 ? 1.08 : 0.92));
-      } else if (cfg.wheelPans !== false) {
+        zoomAtPoint(e.clientX, e.clientY, getZoom() * (e.deltaY < 0 ? 1.12 : 0.89));
+      } else if (getZoom() > 1.01 && cfg.wheelPans !== false) {
         e.preventDefault();
         const { x: tx0, y: ty0 } = getPan();
         setTransform(getZoom(), tx0 - e.deltaX, ty0 - e.deltaY);
@@ -496,9 +515,346 @@
     };
   }
 
+  /**
+   * Shared Apple-glass Quick Commands popover (`Cmd/Ctrl + /`) + Floating Draggable Annotation Palette.
+   * Zero web storage used anywhere; state persists cleanly in caller memory.
+   */
+  function createQuickCommandsAndAnnotationController(cfg) {
+    const {
+      mountRoot = document.body,
+      getCommands,
+      getStrokes,
+      setStrokes,
+      renderInk,
+      onFit,
+      onModeChange,
+      onAutoSave,
+      isShortcutContextActive = () => true
+    } = cfg;
+
+    let annotateOpen = false;
+    let commandsOpen = false;
+    let tool = 'pen'; // pen | highlight | eraser | pan
+    let color = 'ink';
+    let selectedIdx = 0;
+    let filteredCmds = [];
+    let destroyed = false;
+
+    // 1. Floating Draggable Palette
+    const palette = el('div', 'tb-annotate-float');
+    palette.setAttribute('role', 'toolbar');
+    palette.setAttribute('aria-label', 'Floating page annotation tools');
+    palette.hidden = true;
+
+    const handle = el('button', 'tb-dock-handle', '⋮⋮');
+    handle.type = 'button';
+    handle.title = 'Drag annotation toolbar';
+    handle.setAttribute('aria-label', 'Drag annotation toolbar');
+
+    const groupTools = el('div', 'tb-tool-group');
+    const penBtn = el('button', 'tb-tool-btn is-active', 'Pen');
+    penBtn.type = 'button';
+    penBtn.dataset.tbTool = 'pen';
+    penBtn.setAttribute('aria-pressed', 'true');
+
+    const hiBtn = el('button', 'tb-tool-btn', 'Highlight');
+    hiBtn.type = 'button';
+    hiBtn.dataset.tbTool = 'highlight';
+    hiBtn.setAttribute('aria-pressed', 'false');
+
+    const erBtn = el('button', 'tb-tool-btn', 'Eraser');
+    erBtn.type = 'button';
+    erBtn.dataset.tbTool = 'eraser';
+    erBtn.setAttribute('aria-pressed', 'false');
+
+    const panBtn = el('button', 'tb-tool-btn', 'Pan');
+    panBtn.type = 'button';
+    panBtn.dataset.tbTool = 'pan';
+    panBtn.setAttribute('aria-pressed', 'false');
+
+    groupTools.append(penBtn, hiBtn, erBtn, panBtn);
+
+    const sep1 = el('span', 'tb-sep');
+    sep1.setAttribute('aria-hidden', 'true');
+
+    const groupColors = el('div', 'tb-tool-group');
+    const swatchBtns = PALETTE_COLORS.map(sw => {
+      const b = el('button', `tb-swatch ${sw.cls}`);
+      b.type = 'button';
+      b.title = sw.label;
+      b.setAttribute('aria-label', sw.label);
+      b.dataset.tbColor = sw.id;
+      b.setAttribute('aria-pressed', String(sw.id === color));
+      if (sw.id === color) b.classList.add('is-active');
+      b.addEventListener('click', () => {
+        color = sw.id;
+        if (tool === 'eraser' || tool === 'pan') setTool('pen');
+        syncPaletteUi();
+      });
+      groupColors.append(b);
+      return b;
+    });
+
+    const sep2 = el('span', 'tb-sep');
+    sep2.setAttribute('aria-hidden', 'true');
+
+    const groupAct = el('div', 'tb-tool-group');
+    const undoBtn = el('button', 'tb-tool-btn', 'Undo');
+    undoBtn.type = 'button';
+    const clearBtn = el('button', 'tb-tool-btn', 'Clear');
+    clearBtn.type = 'button';
+    const fitBtn = el('button', 'tb-tool-btn', 'Fit');
+    fitBtn.type = 'button';
+    const saveBadge = el('span', 'tb-save-badge', 'Auto-saved');
+    const doneBtn = el('button', 'tb-tool-btn tb-done-btn', 'Done');
+    doneBtn.type = 'button';
+    groupAct.append(undoBtn, clearBtn, fitBtn, saveBadge, doneBtn);
+
+    palette.append(handle, groupTools, sep1, groupColors, sep2, groupAct);
+
+    // Draggable toolbar pointer handling
+    let dockDrag = null;
+    handle.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      const r = palette.getBoundingClientRect();
+      palette.style.left = `${r.left}px`;
+      palette.style.top = `${r.top}px`;
+      palette.style.bottom = 'auto';
+      palette.style.transform = 'none';
+      dockDrag = { id: e.pointerId, ox: e.clientX - r.left, oy: e.clientY - r.top, w: r.width, h: r.height };
+      try { handle.setPointerCapture(e.pointerId); } catch {}
+    });
+    handle.addEventListener('pointermove', e => {
+      if (!dockDrag || e.pointerId !== dockDrag.id) return;
+      const maxL = Math.max(8, window.innerWidth - dockDrag.w - 8);
+      const maxT = Math.max(8, window.innerHeight - dockDrag.h - 8);
+      palette.style.left = `${clamp(e.clientX - dockDrag.ox, 8, maxL)}px`;
+      palette.style.top = `${clamp(e.clientY - dockDrag.oy, 8, maxT)}px`;
+    });
+    const endDockDrag = e => {
+      if (dockDrag && e.pointerId === dockDrag.id) dockDrag = null;
+    };
+    handle.addEventListener('pointerup', endDockDrag);
+    handle.addEventListener('pointercancel', endDockDrag);
+
+    function syncPaletteUi() {
+      [penBtn, hiBtn, erBtn, panBtn].forEach(b => {
+        const active = b.dataset.tbTool === tool;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      swatchBtns.forEach(sw => {
+        const active = sw.dataset.tbColor === color;
+        sw.classList.toggle('is-active', active);
+        sw.setAttribute('aria-pressed', String(active));
+      });
+    }
+
+    function setTool(next) {
+      tool = next;
+      syncPaletteUi();
+      if (onModeChange) onModeChange({ annotateOpen, tool, color });
+    }
+
+    [penBtn, hiBtn, erBtn, panBtn].forEach(btn => {
+      btn.addEventListener('click', () => setTool(btn.dataset.tbTool));
+    });
+
+    undoBtn.addEventListener('click', () => {
+      const list = getStrokes ? getStrokes() : [];
+      if (list.length) {
+        list.pop();
+        if (renderInk) renderInk();
+        notifySaved();
+      }
+    });
+
+    clearBtn.addEventListener('click', () => {
+      if (setStrokes) setStrokes([]);
+      if (renderInk) renderInk();
+      notifySaved();
+    });
+
+    fitBtn.addEventListener('click', () => {
+      if (onFit) onFit(true);
+    });
+
+    doneBtn.addEventListener('click', () => closeAnnotate());
+
+    // 2. Quick Commands Popover (`Cmd/Ctrl + /`)
+    const cmdBackdrop = el('div', 'tb-cmd-backdrop');
+    cmdBackdrop.hidden = true;
+    const cmdModal = el('div', 'tb-cmd-modal');
+    cmdModal.setAttribute('role', 'dialog');
+    cmdModal.setAttribute('aria-modal', 'true');
+    cmdModal.setAttribute('aria-label', 'Quick commands');
+
+    const cmdInputWrap = el('div', 'tb-cmd-head');
+    const cmdInput = el('input', 'tb-cmd-input');
+    cmdInput.type = 'text';
+    cmdInput.placeholder = 'Type a command (e.g. Annotate page, Fit, Dark mode)…';
+    cmdInput.setAttribute('aria-label', 'Filter commands');
+    const cmdEscBtn = el('button', 'tb-mini-btn', 'Esc');
+    cmdEscBtn.type = 'button';
+    cmdInputWrap.append(cmdInput, cmdEscBtn);
+
+    const cmdList = el('div', 'tb-cmd-list');
+    cmdList.setAttribute('role', 'listbox');
+    cmdModal.append(cmdInputWrap, cmdList);
+    cmdBackdrop.append(cmdModal);
+
+    function renderCommandList() {
+      const all = (typeof getCommands === 'function' ? getCommands() : []) || [];
+      const q = cmdInput.value.trim().toLowerCase();
+      filteredCmds = q
+        ? all.filter(c => c.label.toLowerCase().includes(q) || (c.hint && c.hint.toLowerCase().includes(q)))
+        : all;
+      selectedIdx = clamp(selectedIdx, 0, Math.max(0, filteredCmds.length - 1));
+      cmdList.replaceChildren();
+      if (!filteredCmds.length) {
+        cmdList.append(el('p', 'tb-cmd-empty', 'No matching commands.'));
+        return;
+      }
+      filteredCmds.forEach((cmd, idx) => {
+        const row = el('button', 'tb-cmd-item' + (idx === selectedIdx ? ' is-selected' : ''));
+        row.type = 'button';
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', String(idx === selectedIdx));
+        row.dataset.tbCmd = cmd.id || String(idx);
+        const titleSpan = el('span', 'tb-cmd-label', cmd.label);
+        row.append(titleSpan);
+        if (cmd.hint) row.append(el('span', 'tb-cmd-hint', cmd.hint));
+        row.addEventListener('click', () => {
+          closeCommands();
+          if (typeof cmd.run === 'function') cmd.run();
+        });
+        cmdList.append(row);
+      });
+    }
+
+    function openCommands() {
+      commandsOpen = true;
+      cmdInput.value = '';
+      selectedIdx = 0;
+      renderCommandList();
+      cmdBackdrop.hidden = false;
+      requestAnimationFrame(() => cmdInput.focus());
+    }
+
+    function closeCommands() {
+      commandsOpen = false;
+      cmdBackdrop.hidden = true;
+    }
+
+    function openAnnotate() {
+      annotateOpen = true;
+      palette.hidden = false;
+      syncPaletteUi();
+      if (onModeChange) onModeChange({ annotateOpen, tool, color });
+    }
+
+    function closeAnnotate() {
+      annotateOpen = false;
+      palette.hidden = true;
+      if (onModeChange) onModeChange({ annotateOpen, tool, color });
+      notifySaved();
+    }
+
+    let saveTickTimer = null;
+    function notifySaved() {
+      saveBadge.textContent = 'Saving…';
+      if (saveTickTimer) clearTimeout(saveTickTimer);
+      saveTickTimer = setTimeout(() => {
+        saveBadge.textContent = 'Auto-saved';
+        if (onAutoSave) onAutoSave();
+      }, 120);
+    }
+
+    cmdInput.addEventListener('input', () => {
+      selectedIdx = 0;
+      renderCommandList();
+    });
+    cmdInput.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        selectedIdx = (selectedIdx + 1) % Math.max(1, filteredCmds.length);
+        renderCommandList();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        selectedIdx = (selectedIdx - 1 + Math.max(1, filteredCmds.length)) % Math.max(1, filteredCmds.length);
+        renderCommandList();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const item = filteredCmds[selectedIdx];
+        closeCommands();
+        if (item && typeof item.run === 'function') item.run();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCommands();
+      }
+    });
+    cmdEscBtn.addEventListener('click', closeCommands);
+    cmdBackdrop.addEventListener('click', e => {
+      if (e.target === cmdBackdrop) closeCommands();
+    });
+
+    const onDocKeyDown = e => {
+      if (destroyed) return;
+      if (!isShortcutContextActive()) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === '/') {
+        e.preventDefault();
+        if (commandsOpen) closeCommands();
+        else openCommands();
+      } else if (e.key === 'Escape') {
+        if (commandsOpen) {
+          e.preventDefault();
+          closeCommands();
+        } else if (annotateOpen) {
+          e.preventDefault();
+          closeAnnotate();
+        }
+      }
+    };
+    document.addEventListener('keydown', onDocKeyDown);
+
+    mountRoot.append(palette, cmdBackdrop);
+
+    return {
+      paletteEl: palette,
+      cmdBackdropEl: cmdBackdrop,
+      openCommands,
+      closeCommands,
+      openAnnotate,
+      closeAnnotate,
+      isAnnotateOpen: () => annotateOpen,
+      isCommandsOpen: () => commandsOpen,
+      getTool: () => tool,
+      getColor: () => color,
+      setTool,
+      notifySaved,
+      destroy: () => {
+        destroyed = true;
+        document.removeEventListener('keydown', onDocKeyDown);
+        palette.remove();
+        cmdBackdrop.remove();
+      }
+    };
+  }
+
+  /**
+   * Unified Draw + Tap-to-Type response box.
+   * - Dragging draws smoothly; short non-stylus tap (<6px, <280ms) focuses embedded textarea.
+   * - Accepts optional `opts.savedState` (`{ strokes: [], text: '' }`) to auto-save in memory.
+   */
   function createBlankCanvasEl(spec, opts = {}) {
     const box = el('section', 'tb-blank-box');
     box.dataset.blankId = spec.id || 'blank-step';
+
+    const stateStore = opts.savedState && typeof opts.savedState === 'object'
+      ? opts.savedState
+      : { strokes: [], text: '' };
+    if (!Array.isArray(stateStore.strokes)) stateStore.strokes = [];
+    if (typeof stateStore.text !== 'string') stateStore.text = '';
 
     const head = el('div', 'tb-blank-head');
     const titleWrap = el('div', 'tb-blank-title-wrap');
@@ -509,23 +865,17 @@
     }
 
     const controls = el('div', 'tb-blank-controls');
-    const modeGroup = el('div', 'tb-mode-group');
-    const drawModeBtn = el('button', 'tb-mini-btn is-active', 'Draw');
-    drawModeBtn.type = 'button';
-    drawModeBtn.setAttribute('aria-pressed', 'true');
-    const typeModeBtn = el('button', 'tb-mini-btn', 'Type');
-    typeModeBtn.type = 'button';
-    typeModeBtn.setAttribute('aria-pressed', 'false');
-    modeGroup.append(drawModeBtn, typeModeBtn);
-
     const gridBtn = el('button', 'tb-mini-btn', 'Grid');
     gridBtn.type = 'button';
     gridBtn.title = 'Cycle grid / ruled / plain paper';
 
+    const undoBtn = el('button', 'tb-mini-btn', 'Undo');
+    undoBtn.type = 'button';
+
     const clearBtn = el('button', 'tb-mini-btn', 'Clear');
     clearBtn.type = 'button';
 
-    controls.append(modeGroup, gridBtn, clearBtn);
+    controls.append(gridBtn, undoBtn, clearBtn);
 
     let checkBtn = null;
     if (spec.checkSummary) {
@@ -553,13 +903,16 @@
     const canvas = el('canvas', 'tb-blank-canvas');
     canvas.width = 600;
     canvas.height = 190;
-    canvas.setAttribute('aria-label', spec.title || 'Handwriting answer pad');
+    canvas.setAttribute('aria-label', spec.title || 'Handwriting and tap-to-type answer pad');
     padWrap.append(canvas);
 
+    const hintEl = el('span', 'tb-blank-hint', 'Draw here — tap pad to also type');
+    padWrap.append(hintEl);
+
     const textInput = el('textarea', 'tb-blank-textarea');
-    textInput.rows = 4;
-    textInput.hidden = true;
-    textInput.placeholder = 'Write out your intermediate step here…';
+    textInput.rows = 2;
+    textInput.value = stateStore.text;
+    textInput.placeholder = 'Tap pad or click here to type notes or final answer…';
     textInput.setAttribute('aria-label', `${spec.title || 'Step'} typed answer`);
 
     box.append(padWrap, textInput);
@@ -568,19 +921,23 @@
     feedback.hidden = true;
     box.append(feedback);
 
-    const strokes = [];
+    const strokes = stateStore.strokes;
     let currentStroke = null;
-    let strokeStartMs = 0;
+    let downInfo = null;
     let strokeLen = 0;
     const activeTool = () => (typeof opts.getActiveTool === 'function' ? opts.getActiveTool() : { tool: 'pen', color: 'ink' });
     let paperStyle = 'grid';
 
-    function strokeColorCss(color) {
-      if (color === 'ink') {
+    function strokeColorCss(c) {
+      if (c === 'ink' || String(c).toLowerCase() === '#1d1d1f') {
         const dark = document.documentElement.getAttribute('data-theme') === 'dark';
         return dark ? '#f5f5f7' : '#1d1d1f';
       }
-      return color;
+      return c || '#1d1d1f';
+    }
+
+    function syncHint() {
+      hintEl.hidden = strokes.length > 0 || Boolean(currentStroke) || textInput.value.trim().length > 0;
     }
 
     function redraw() {
@@ -591,7 +948,7 @@
         if (!s.points.length) return;
         ctx.save();
         ctx.strokeStyle = strokeColorCss(s.color);
-        ctx.lineWidth = s.tool === 'highlighter' ? 14 : 2.8;
+        ctx.lineWidth = s.tool === 'highlighter' ? 14 : 2.6;
         ctx.globalAlpha = s.tool === 'highlighter' ? 0.34 : 1;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -603,6 +960,7 @@
         ctx.stroke();
         ctx.restore();
       });
+      syncHint();
     }
 
     function canvasPoint(e) {
@@ -626,14 +984,22 @@
           }
         }
         redraw();
+        if (typeof opts.onChange === 'function') opts.onChange();
         return;
       }
       try { canvas.setPointerCapture(e.pointerId); } catch {}
-      strokeStartMs = Date.now();
+      downInfo = {
+        x: e.clientX,
+        y: e.clientY,
+        at: Date.now(),
+        moved: false,
+        pointerType: e.pointerType || 'mouse'
+      };
       strokeLen = 0;
+      const hlCol = state.color === 'ink' || state.color === '#1d1d1f' ? '#fbbf24' : state.color;
       currentStroke = {
-        tool: state.tool === 'highlighter' ? 'highlighter' : 'pen',
-        color: state.color || 'ink',
+        tool: state.tool === 'highlight' || state.tool === 'highlighter' ? 'highlighter' : 'pen',
+        color: state.tool === 'highlight' || state.tool === 'highlighter' ? hlCol : (state.color || 'ink'),
         points: [canvasPoint(e)]
       };
       strokes.push(currentStroke);
@@ -643,6 +1009,9 @@
     canvas.addEventListener('pointermove', e => {
       if (!currentStroke) return;
       e.stopPropagation();
+      if (downInfo && Math.hypot(e.clientX - downInfo.x, e.clientY - downInfo.y) >= 6) {
+        downInfo.moved = true;
+      }
       const pt = canvasPoint(e);
       const prev = currentStroke.points[currentStroke.points.length - 1];
       strokeLen += Math.hypot(pt.x - prev.x, pt.y - prev.y);
@@ -653,31 +1022,27 @@
     function endStroke(e) {
       if (!currentStroke) return;
       e.stopPropagation();
+      const info = downInfo;
+      downInfo = null;
+      const isTapToType = info && info.pointerType !== 'pen' && !info.moved && Date.now() - info.at < 280;
+      if (isTapToType) {
+        if (strokes[strokes.length - 1] === currentStroke) strokes.pop();
+        currentStroke = null;
+        redraw();
+        textInput.focus();
+        return;
+      }
       currentStroke = null;
+      redraw();
       if (typeof opts.onChange === 'function') opts.onChange();
     }
     canvas.addEventListener('pointerup', endStroke);
     canvas.addEventListener('pointercancel', endStroke);
 
-    drawModeBtn.addEventListener('click', e => {
-      e.stopPropagation();
-      drawModeBtn.classList.add('is-active');
-      typeModeBtn.classList.remove('is-active');
-      drawModeBtn.setAttribute('aria-pressed', 'true');
-      typeModeBtn.setAttribute('aria-pressed', 'false');
-      padWrap.hidden = false;
-      textInput.hidden = true;
-    });
-
-    typeModeBtn.addEventListener('click', e => {
-      e.stopPropagation();
-      typeModeBtn.classList.add('is-active');
-      drawModeBtn.classList.remove('is-active');
-      typeModeBtn.setAttribute('aria-pressed', 'true');
-      drawModeBtn.setAttribute('aria-pressed', 'false');
-      padWrap.hidden = true;
-      textInput.hidden = false;
-      textInput.focus();
+    textInput.addEventListener('input', () => {
+      stateStore.text = textInput.value;
+      syncHint();
+      if (typeof opts.onChange === 'function') opts.onChange();
     });
 
     gridBtn.addEventListener('click', e => {
@@ -690,10 +1055,20 @@
       gridBtn.textContent = labels[paperStyle];
     });
 
+    undoBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (strokes.length) {
+        strokes.pop();
+        redraw();
+        if (typeof opts.onChange === 'function') opts.onChange();
+      }
+    });
+
     clearBtn.addEventListener('click', e => {
       e.stopPropagation();
       strokes.length = 0;
       textInput.value = '';
+      stateStore.text = '';
       feedback.hidden = true;
       redraw();
       if (typeof opts.onChange === 'function') opts.onChange();
@@ -706,7 +1081,7 @@
         feedback.hidden = false;
         feedback.textContent = hasWork
           ? `Recorded your work — ${spec.checkSummary}`
-          : `Try writing your working first (draw on the pad or switch to Type), then check: ${spec.checkSummary}`;
+          : `Draw on the pad or tap to type your working first, then check: ${spec.checkSummary}`;
       });
     }
 
@@ -729,18 +1104,23 @@
     });
     themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
+    redraw();
+
     box._tbBlankApi = {
       redraw,
       getStrokes: () => strokes,
+      getText: () => textInput.value,
       rollbackIfNascent: () => {
-        if (!currentStroke) return;
+        if (!currentStroke || !downInfo) return;
         const now = Date.now();
-        if (now - strokeStartMs < 450 || strokeLen < 20) {
+        if (now - downInfo.at < 450 || strokeLen < 20) {
           if (strokes[strokes.length - 1] === currentStroke) strokes.pop();
           currentStroke = null;
+          downInfo = null;
           redraw();
         } else {
           currentStroke = null;
+          downInfo = null;
         }
       },
       exportPng: () => rasterizeStrokesPng(strokes, canvas.width, canvas.height)
@@ -756,21 +1136,19 @@
       ? options.initialChapter
       : 'quadratic';
 
-    let tool = 'pen';
-    let color = 'ink';
-    let zoom = 1;
+    let zoom = 1.0;
     let panX = 0;
     let panY = 0;
     let spacePan = false;
 
     const chapterState = {};
     Object.keys(CHAPTERS).forEach(k => {
-      chapterState[k] = { strokes: [], redoStack: [] };
+      chapterState[k] = { strokes: [], redoStack: [], blanks: {} };
     });
 
     const shell = el('div', 'tb-studio-shell');
 
-    // Unobtrusive top-left floating chapter selector pills (+ optional top-right studio actions)
+    // Top bar: clean subject pills + quiet ⌘/ Commands trigger
     const topFloat = el('div', 'tb-floating-top');
     const tabsBar = el('div', 'tb-floating-tabs');
     tabsBar.setAttribute('role', 'tablist');
@@ -789,24 +1167,30 @@
     });
     topFloat.append(tabsBar);
 
+    const actionsWrap = el('div', 'tb-floating-actions');
+    const cmdBtn = el('button', 'tb-tab tb-cmd-trigger', '⌘/ Commands');
+    cmdBtn.type = 'button';
+    cmdBtn.dataset.tbAction = 'commands';
+    cmdBtn.title = 'Open Quick Commands (Cmd/Ctrl + /)';
+    actionsWrap.append(cmdBtn);
+
     if (Array.isArray(options.floatingActions) && options.floatingActions.length) {
-      const actionsWrap = el('div', 'tb-floating-actions');
       options.floatingActions.forEach(act => {
         if (act) actionsWrap.append(act);
       });
-      topFloat.append(actionsWrap);
     }
+    topFloat.append(actionsWrap);
 
-    // Full-bleed Viewport + Stage + Page + SVG Ink Overlay (zero outer card border)
     const viewport = el('div', 'tb-viewport');
     viewport.tabIndex = 0;
-    viewport.dataset.tbMode = 'pen';
-    viewport.setAttribute('aria-label', 'Pinch-to-zoom and pannable interactive textbook canvas');
+    viewport.dataset.tbMode = 'read';
+    viewport.dataset.tbZoomed = 'false';
+    viewport.setAttribute('aria-label', 'Native interactive textbook document');
 
     const stage = el('div', 'tb-stage');
     const pageEl = el('article', 'tb-page');
     const inkSvg = svgEl('svg', {
-      viewBox: `0 0 ${PAGE_WIDTH} ${PAGE_MIN_HEIGHT}`,
+      viewBox: `0 0 ${PAGE_WIDTH} 900`,
       class: 'tb-ink-layer',
       'aria-hidden': 'true'
     });
@@ -820,90 +1204,25 @@
     toastEl.setAttribute('role', 'status');
     toastEl.setAttribute('aria-live', 'polite');
 
-    // Minimal floating Apple-glass bottom capsule (NO "Select" button)
-    const dock = el('div', 'tb-dock');
-    dock.setAttribute('role', 'toolbar');
-    dock.setAttribute('aria-label', 'Textbook drawing and navigation controls');
-
-    const groupTools = el('div', 'tb-tool-group');
-    const penBtn = el('button', 'tb-tool-btn is-active', 'Pen');
-    penBtn.type = 'button';
-    penBtn.dataset.tbTool = 'pen';
-    penBtn.setAttribute('aria-pressed', 'true');
-    penBtn.title = 'Draw with 1 finger or stylus';
-
-    const panBtn = el('button', 'tb-tool-btn', 'Pan');
-    panBtn.type = 'button';
-    panBtn.dataset.tbTool = 'pan';
-    panBtn.setAttribute('aria-pressed', 'false');
-    panBtn.title = 'Move page (or drag with 2 fingers)';
-
-    const hiBtn = el('button', 'tb-tool-btn', 'Highlight');
-    hiBtn.type = 'button';
-    hiBtn.dataset.tbTool = 'highlighter';
-    hiBtn.setAttribute('aria-pressed', 'false');
-
-    const erBtn = el('button', 'tb-tool-btn', 'Eraser');
-    erBtn.type = 'button';
-    erBtn.dataset.tbTool = 'eraser';
-    erBtn.setAttribute('aria-pressed', 'false');
-
-    const sep1 = el('span', 'tb-sep');
-    sep1.setAttribute('aria-hidden', 'true');
-
-    const swatches = [
-      { id: 'ink', label: 'Adaptive Ink', cls: 'tb-swatch-ink' },
-      { id: '#0071e3', label: 'Blue Ink', cls: 'tb-swatch-blue' },
-      { id: '#c9342c', label: 'Crimson Ink', cls: 'tb-swatch-red' },
-      { id: '#1b7a37', label: 'Green Ink', cls: 'tb-swatch-green' }
-    ];
-    const swatchBtns = swatches.map(sw => {
-      const b = el('button', `tb-swatch ${sw.cls}`);
-      b.type = 'button';
-      b.title = sw.label;
-      b.setAttribute('aria-label', sw.label);
-      b.dataset.tbColor = sw.id;
-      b.setAttribute('aria-pressed', sw.id === 'ink' ? 'true' : 'false');
-      if (sw.id === 'ink') b.classList.add('is-active');
-      return b;
-    });
-
-    groupTools.append(penBtn, panBtn, hiBtn, erBtn, sep1, ...swatchBtns);
-
-    const groupNav = el('div', 'tb-tool-group');
-    const undoBtn = el('button', 'tb-tool-btn', 'Undo');
-    undoBtn.type = 'button';
-    undoBtn.dataset.tbAction = 'undo';
-
-    const clearInkBtn = el('button', 'tb-tool-btn', 'Clear');
-    clearInkBtn.type = 'button';
-    clearInkBtn.dataset.tbAction = 'clear';
-
-    const sep2 = el('span', 'tb-sep');
-    sep2.setAttribute('aria-hidden', 'true');
-
+    // Floating Zoom Pill (shown only when zoom > 100%)
+    const zoomPill = el('div', 'tb-zoom-pill');
+    zoomPill.hidden = true;
     const zoomOutBtn = el('button', 'tb-tool-btn', '−');
     zoomOutBtn.type = 'button';
     zoomOutBtn.dataset.tbAction = 'zoom-out';
     zoomOutBtn.setAttribute('aria-label', 'Zoom out');
-
     const zoomVal = el('span', 'tb-zoom-readout', '100%');
     zoomVal.setAttribute('aria-live', 'polite');
-
     const zoomInBtn = el('button', 'tb-tool-btn', '+');
     zoomInBtn.type = 'button';
     zoomInBtn.dataset.tbAction = 'zoom-in';
     zoomInBtn.setAttribute('aria-label', 'Zoom in');
-
     const fitBtn = el('button', 'tb-tool-btn', 'Fit');
     fitBtn.type = 'button';
     fitBtn.dataset.tbAction = 'fit';
-    fitBtn.title = 'Fit page to screen (or hold screen)';
+    zoomPill.append(zoomOutBtn, zoomVal, zoomInBtn, fitBtn);
 
-    groupNav.append(undoBtn, clearInkBtn, sep2, zoomOutBtn, zoomVal, zoomInBtn, fitBtn);
-    dock.append(groupTools, groupNav);
-
-    shell.append(viewport, topFloat, toastEl, dock);
+    shell.append(topFloat, viewport, toastEl, zoomPill);
     container.append(shell);
 
     const blankApis = [];
@@ -917,47 +1236,153 @@
       toastTimer = setTimeout(() => toastEl.classList.remove('is-visible'), 1700);
     }
 
+    function clampPan(z, rawX, rawY) {
+      if (z <= 1.001) return { x: 0, y: 0 };
+      const vw = viewport.clientWidth || PAGE_WIDTH;
+      const vh = viewport.clientHeight || 540;
+      const contentW = Math.max(stage.offsetWidth || PAGE_WIDTH, vw);
+      const contentH = Math.max(pageEl.scrollHeight || 600, vh);
+      const minX = Math.min(0, vw - contentW * z);
+      const minY = Math.min(0, vh - contentH * z);
+      return { x: clamp(rawX, minX, 0), y: clamp(rawY, minY, 0) };
+    }
+
     function syncTransform() {
+      if (zoom <= 1.001) {
+        zoom = 1.0;
+        panX = 0;
+        panY = 0;
+        stage.style.transform = '';
+        zoomVal.textContent = '100%';
+        zoomPill.hidden = true;
+        viewport.dataset.tbZoomed = 'false';
+        return;
+      }
+      const cl = clampPan(zoom, panX, panY);
+      panX = cl.x;
+      panY = cl.y;
       zoomVal.textContent = `${Math.round(zoom * 100)}%`;
+      zoomPill.hidden = false;
+      viewport.dataset.tbZoomed = 'true';
       stage.style.transform = `translate(${panX.toFixed(1)}px, ${panY.toFixed(1)}px) scale(${zoom.toFixed(3)})`;
     }
 
     function fitViewport(notify) {
-      const vw = viewport.clientWidth || container.clientWidth || PAGE_WIDTH;
-      const usableW = Math.max(260, vw - 36);
-      zoom = usableW < PAGE_WIDTH ? clamp(usableW / PAGE_WIDTH, MIN_ZOOM, 1) : 1;
-      panX = Math.round((vw - STAGE_OUTER_WIDTH * zoom) / 2);
-      panY = vw < 780 ? 78 : 0;
+      zoom = 1.0;
+      panX = 0;
+      panY = 0;
       syncTransform();
-      if (notify) showToast('Page fitted to screen');
-    }
-
-    function syncToolUi() {
-      const effectiveMode = spacePan ? 'pan' : tool;
-      viewport.dataset.tbMode = effectiveMode;
-      [penBtn, panBtn, hiBtn, erBtn].forEach(b => {
-        const active = b.dataset.tbTool === effectiveMode;
-        b.classList.toggle('is-active', active);
-        b.setAttribute('aria-pressed', String(active));
-      });
+      if (notify) showToast('Page fitted to screen (100%)');
     }
 
     function renderInkLayer() {
       const strokes = chapterState[currentChapterId].strokes;
       inkSvg.replaceChildren();
-      const h = Math.max(PAGE_MIN_HEIGHT, pageEl.scrollHeight || PAGE_MIN_HEIGHT);
-      inkSvg.setAttribute('viewBox', `0 0 ${PAGE_WIDTH} ${h}`);
+      const w = Math.max(320, pageEl.offsetWidth || PAGE_WIDTH);
+      const h = Math.max(600, pageEl.scrollHeight || 600);
+      inkSvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
       strokes.forEach(s => {
+        if (!s.points || !s.points.length || s.tool === 'eraser') return;
         inkSvg.append(svgEl('path', {
           d: pointsToPath(s.points),
           fill: 'none',
-          stroke: s.color === 'ink' ? 'currentColor' : s.color,
-          'stroke-width': s.tool === 'highlighter' ? 16 : 2.8,
-          'stroke-opacity': s.tool === 'highlighter' ? 0.30 : 0.94,
+          stroke: s.color === 'ink' || s.color === '#1d1d1f' ? 'currentColor' : s.color,
+          'stroke-width': s.tool === 'highlight' || s.tool === 'highlighter' ? 16 : 2.6,
+          'stroke-opacity': s.tool === 'highlight' || s.tool === 'highlighter' ? 0.30 : 0.94,
           'stroke-linecap': 'round',
           'stroke-linejoin': 'round'
         }));
       });
+    }
+
+    function toggleDarkMode() {
+      const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      const next = cur === 'dark' ? 'light' : 'dark';
+      const btn = document.querySelector(`.theme-btn[data-theme-choice="${next}"]`);
+      if (btn) btn.click();
+      else document.documentElement.setAttribute('data-theme', next);
+    }
+
+    const annCtrl = createQuickCommandsAndAnnotationController({
+      mountRoot: shell,
+      isShortcutContextActive: () => {
+        if (!shell.isConnected) return false;
+        const sec = shell.closest('section');
+        if (sec && sec.hidden) return false;
+        if (document.body.classList.contains('textbook-fullscreen')) return Boolean(shell.closest('#textbook-studio'));
+        const r = shell.getBoundingClientRect();
+        return r.bottom > 0 && r.top < window.innerHeight;
+      },
+      getCommands: () => [
+        {
+          id: 'annotate',
+          label: annCtrl.isAnnotateOpen()
+            ? 'Stop annotating page (keep saved strokes)'
+            : 'Annotate page — Pen, Highlighter, Eraser & Colors',
+          hint: 'Floating palette',
+          run: () => (annCtrl.isAnnotateOpen() ? annCtrl.closeAnnotate() : annCtrl.openAnnotate())
+        },
+        {
+          id: 'fit',
+          label: 'Fit page width (100%)',
+          hint: 'Reset zoom',
+          run: () => fitViewport(true)
+        },
+        {
+          id: 'theme',
+          label: document.documentElement.getAttribute('data-theme') === 'dark'
+            ? 'Switch to Light mode'
+            : 'Switch to Dark mode',
+          hint: 'Appearance',
+          run: toggleDarkMode
+        },
+        {
+          id: 'ch-quad',
+          label: 'Switch chapter: Quadratic Formula',
+          hint: 'Mathematics',
+          run: () => renderChapter('quadratic')
+        },
+        {
+          id: 'ch-phys',
+          label: 'Switch chapter: Forces on an Inclined Plane',
+          hint: 'Physics',
+          run: () => renderChapter('physics')
+        },
+        {
+          id: 'ch-dna',
+          label: 'Switch chapter: DNA Base Pairing & Replication',
+          hint: 'Genetics',
+          run: () => renderChapter('genetics')
+        },
+        {
+          id: 'clear-ink',
+          label: 'Clear all page annotations in this chapter',
+          hint: 'Reset ink',
+          run: () => {
+            chapterState[currentChapterId].strokes.length = 0;
+            renderInkLayer();
+            annCtrl.notifySaved();
+          }
+        }
+      ],
+      getStrokes: () => chapterState[currentChapterId].strokes,
+      setStrokes: next => {
+        chapterState[currentChapterId].strokes = Array.isArray(next) ? next : [];
+      },
+      renderInk: renderInkLayer,
+      onFit: fitViewport,
+      onModeChange: () => syncModeAttr(),
+      onAutoSave: () => {}
+    });
+
+    cmdBtn.addEventListener('click', () => annCtrl.openCommands());
+
+    function syncModeAttr() {
+      if (!annCtrl.isAnnotateOpen()) {
+        viewport.dataset.tbMode = zoom > 1.01 ? 'pan' : 'read';
+        return;
+      }
+      viewport.dataset.tbMode = spacePan ? 'pan' : annCtrl.getTool();
     }
 
     let activePageStroke = null;
@@ -966,14 +1391,19 @@
 
     const gestureApi = attachCanvasGestures({
       viewport,
-      ignoreTarget: target => Boolean(target.closest('.tb-dock, .tb-floating-top, button, textarea, input, a')),
+      ignoreTarget: target => Boolean(
+        target.closest('.tb-annotate-float, .tb-cmd-backdrop, .tb-zoom-pill, .tb-floating-top, button, textarea, input, a')
+      ),
       getZoom: () => zoom,
       getPan: () => ({ x: panX, y: panY }),
+      getMinZoom: () => MIN_ZOOM,
+      getMaxZoom: () => MAX_ZOOM,
       setTransform: (nextZ, nextX, nextY) => {
         zoom = clamp(nextZ, MIN_ZOOM, MAX_ZOOM);
         panX = nextX;
         panY = nextY;
         syncTransform();
+        syncModeAttr();
       },
       onFit: notify => fitViewport(notify),
       onStylusDetected: () => showToast('Stylus detected — fingers move & pinch'),
@@ -988,10 +1418,14 @@
         }
         blankApis.forEach(api => api.rollbackIfNascent && api.rollbackIfNascent());
       },
-      isPanToolActive: () => spacePan || tool === 'pan',
+      isDrawAllowed: () => annCtrl.isAnnotateOpen(),
+      isPanToolActive: () => spacePan || (annCtrl.isAnnotateOpen() && annCtrl.getTool() === 'pan') || (!annCtrl.isAnnotateOpen() && zoom > 1.01),
       onDrawDown: e => {
-        if (e.target.closest('.tb-blank-canvas')) return;
-        if (tool === 'eraser' || (e.pointerType === 'pen' && e.button === 5)) {
+        if (!annCtrl.isAnnotateOpen()) return;
+        if (e.target.closest('.tb-blank-canvas, .tb-blank-textarea')) return;
+        const curTool = annCtrl.getTool();
+        const curCol = annCtrl.getColor();
+        if (curTool === 'eraser' || (e.pointerType === 'pen' && e.button === 5)) {
           const pt = pagePoint(e);
           const st = chapterState[currentChapterId].strokes;
           for (let i = st.length - 1; i >= 0; i--) {
@@ -1000,6 +1434,7 @@
             }
           }
           renderInkLayer();
+          annCtrl.notifySaved();
           return;
         }
         try { viewport.setPointerCapture(e.pointerId); } catch {}
@@ -1007,9 +1442,10 @@
         st.redoStack.length = 0;
         activePageStartMs = Date.now();
         activePageLen = 0;
+        const hlCol = curCol === 'ink' || curCol === '#1d1d1f' ? '#fbbf24' : curCol;
         activePageStroke = {
-          tool: tool === 'highlighter' ? 'highlighter' : 'pen',
-          color,
+          tool: curTool === 'highlight' ? 'highlight' : 'pen',
+          color: curTool === 'highlight' ? hlCol : curCol,
           points: [pagePoint(e)]
         };
         st.strokes.push(activePageStroke);
@@ -1024,17 +1460,27 @@
         renderInkLayer();
       },
       onDrawEnd: () => {
-        activePageStroke = null;
+        if (activePageStroke) {
+          activePageStroke = null;
+          annCtrl.notifySaved();
+        }
       }
     });
 
     function pagePoint(e) {
       const rect = pageEl.getBoundingClientRect();
-      const h = Math.max(PAGE_MIN_HEIGHT, pageEl.scrollHeight || PAGE_MIN_HEIGHT);
+      const w = Math.max(320, pageEl.offsetWidth || PAGE_WIDTH);
+      const h = Math.max(600, pageEl.scrollHeight || 600);
       return {
-        x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * PAGE_WIDTH,
+        x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * w,
         y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * h
       };
+    }
+
+    function blankStateFor(blankId) {
+      const map = chapterState[currentChapterId].blanks;
+      if (!map[blankId]) map[blankId] = { strokes: [], text: '' };
+      return map[blankId];
     }
 
     function renderChapter(chapterId) {
@@ -1061,14 +1507,12 @@
       titleH2.append(mdHash, document.createTextNode(ch.title));
       contentEl.append(titleH2);
 
-      // Concept block
       const conceptBox = el('div', 'tb-concept-box');
       conceptBox.append(el('div', 'tb-section-label', 'KEY CONCEPT'));
       conceptBox.append(el('p', 'tb-concept-text', ch.concept));
       if (ch.equationLatex) appendMathBlock(conceptBox, ch.equationLatex);
       contentEl.append(conceptBox);
 
-      // Worked example + steps + blank step
       const exSection = el('section', 'tb-example-section');
       exSection.append(el('div', 'tb-section-label', ch.exampleTitle.toUpperCase()));
       exSection.append(el('p', 'tb-problem-statement', ch.exampleProblem));
@@ -1083,8 +1527,12 @@
       exSection.append(stepList);
 
       const blankEl = createBlankCanvasEl(ch.blank, {
-        getActiveTool: () => ({ tool, color }),
-        shouldBlockTouchDraw: () => gestureApi.isStylusDetected() || gestureApi.hasActivePinch() || tool === 'pan',
+        savedState: blankStateFor(ch.blank.id),
+        getActiveTool: () => annCtrl.isAnnotateOpen()
+          ? { tool: annCtrl.getTool(), color: annCtrl.getColor() }
+          : { tool: 'pen', color: 'ink' },
+        shouldBlockTouchDraw: () => gestureApi.isStylusDetected() || gestureApi.hasActivePinch() || (annCtrl.isAnnotateOpen() && annCtrl.getTool() === 'pan'),
+        onChange: () => annCtrl.notifySaved(),
         onSendWork: typeof options.onAskTutor === 'function'
           ? payload => options.onAskTutor(ch, payload)
           : null
@@ -1093,13 +1541,16 @@
       exSection.append(blankEl);
       contentEl.append(exSection);
 
-      // Homework section
       const hwSection = el('section', 'tb-hw-section');
       hwSection.append(el('div', 'tb-section-label', 'HOMEWORK PRACTICE'));
       ch.homework.forEach(hw => {
         const hwBlank = createBlankCanvasEl(hw, {
-          getActiveTool: () => ({ tool, color }),
-          shouldBlockTouchDraw: () => gestureApi.isStylusDetected() || gestureApi.hasActivePinch() || tool === 'pan',
+          savedState: blankStateFor(hw.id),
+          getActiveTool: () => annCtrl.isAnnotateOpen()
+            ? { tool: annCtrl.getTool(), color: annCtrl.getColor() }
+            : { tool: 'pen', color: 'ink' },
+          shouldBlockTouchDraw: () => gestureApi.isStylusDetected() || gestureApi.hasActivePinch() || (annCtrl.isAnnotateOpen() && annCtrl.getTool() === 'pan'),
+          onChange: () => annCtrl.notifySaved(),
           onSendWork: typeof options.onAskTutor === 'function'
             ? payload => options.onAskTutor(ch, payload)
             : null
@@ -1112,74 +1563,35 @@
       renderInkLayer();
     }
 
-    // Tabs click
     Object.entries(tabButtons).forEach(([id, btn]) => {
-      btn.addEventListener('click', () => {
-        renderChapter(id);
-      });
-    });
-
-    // Tool buttons
-    [penBtn, panBtn, hiBtn, erBtn].forEach(btn => {
-      btn.addEventListener('click', () => {
-        tool = btn.dataset.tbTool;
-        syncToolUi();
-      });
-    });
-
-    swatchBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        color = btn.dataset.tbColor;
-        swatchBtns.forEach(b => {
-          const active = b === btn;
-          b.classList.toggle('is-active', active);
-          b.setAttribute('aria-pressed', String(active));
-        });
-      });
+      btn.addEventListener('click', () => renderChapter(id));
     });
 
     function zoomCenter(factor) {
       const rect = viewport.getBoundingClientRect();
       gestureApi.zoomAtPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, zoom * factor);
     }
-
-    zoomInBtn.addEventListener('click', () => zoomCenter(1.18));
-    zoomOutBtn.addEventListener('click', () => zoomCenter(1 / 1.18));
+    zoomInBtn.addEventListener('click', () => zoomCenter(1.25));
+    zoomOutBtn.addEventListener('click', () => zoomCenter(1 / 1.25));
     fitBtn.addEventListener('click', () => fitViewport(true));
 
-    undoBtn.addEventListener('click', () => {
-      const st = chapterState[currentChapterId];
-      if (st.strokes.length) {
-        st.redoStack.push(st.strokes.pop());
-        renderInkLayer();
-      }
-    });
-
-    clearInkBtn.addEventListener('click', () => {
-      const st = chapterState[currentChapterId];
-      st.strokes.length = 0;
-      st.redoStack.length = 0;
-      renderInkLayer();
-    });
-
-    // Spacebar temporary pan
     viewport.addEventListener('keydown', e => {
-      if (e.code === 'Space' && !spacePan) {
+      if (annCtrl.isAnnotateOpen() && e.code === 'Space' && !spacePan && !e.target.closest('input,textarea')) {
         e.preventDefault();
         spacePan = true;
-        syncToolUi();
+        syncModeAttr();
       }
     });
     viewport.addEventListener('keyup', e => {
       if (e.code === 'Space' && spacePan) {
         spacePan = false;
-        syncToolUi();
+        syncModeAttr();
       }
     });
 
     renderChapter(currentChapterId);
     fitViewport(false);
-    syncToolUi();
+    syncModeAttr();
 
     return {
       selectChapter: id => { if (CHAPTERS[id]) renderChapter(id); },
@@ -1189,23 +1601,31 @@
       },
       fit: () => fitViewport(false),
       getZoom: () => zoom,
+      zoomByPoint: (cx, cy, nextZ) => gestureApi.zoomAtPoint(cx, cy, nextZ),
       getPan: () => ({ x: panX, y: panY }),
       getStrokeCount: () => chapterState[currentChapterId].strokes.length,
-      isStylusDetected: () => gestureApi.isStylusDetected()
+      isStylusDetected: () => gestureApi.isStylusDetected(),
+      openCommands: () => annCtrl.openCommands(),
+      openAnnotate: () => annCtrl.openAnnotate(),
+      closeAnnotate: () => annCtrl.closeAnnotate(),
+      isAnnotateOpen: () => annCtrl.isAnnotateOpen()
     };
   }
 
   window.LearnethTextbook = {
     CHAPTERS,
+    PALETTE_COLORS,
+    MIN_ZOOM,
+    MAX_ZOOM,
     mountStudio,
     attachCanvasGestures,
+    createQuickCommandsAndAnnotationController,
     createBlankCanvasEl,
     createSubjectUnderlay,
     strokesToSvgEl,
     rasterizeStrokesPng
   };
 
-  // Auto-mount on index.html #textbook-canvas-root if present
   const homeRoot = document.getElementById('textbook-canvas-root');
   if (homeRoot) {
     mountStudio(homeRoot, { initialChapter: 'quadratic' });
